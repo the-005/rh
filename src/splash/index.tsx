@@ -1,4 +1,5 @@
 import * as React from "react";
+import { TOUCH_AXIS_LOCK_PX } from "~/src/infinite-canvas/constants";
 import { releaseImages } from "./hold";
 import styles from "./style.module.css";
 
@@ -35,6 +36,7 @@ export function SplashVideo({ visible, videoSrc, onDismiss, onSkip }: Props) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const dismissedRef = React.useRef(false);
   const playingRef = React.useRef(false);
+  const touchStart = React.useRef<{ x: number; y: number } | null>(null);
   const [leaving, setLeaving] = React.useState(false);
 
   // Fades out to the gallery and stops the video's download, which would
@@ -75,7 +77,8 @@ export function SplashVideo({ visible, videoSrc, onDismiss, onSkip }: Props) {
     releaseImages();
   };
 
-  const handleWheel = () => {
+  // A wheel, or on a phone a swipe: scrolling is the way in.
+  const handleScroll = () => {
     if (dismissedRef.current) return;
     // Before it plays there's no frame to carry into the gallery: go straight there.
     if (!playingRef.current) {
@@ -97,12 +100,30 @@ export function SplashVideo({ visible, videoSrc, onDismiss, onSkip }: Props) {
     }
   };
 
+  // A swipe is a finger that has moved as far as the gallery's own touch
+  // needs before it decides what a touch is (TOUCH_AXIS_LOCK_PX), any way.
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    touchStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const start = touchStart.current;
+    const touch = e.touches[0];
+    if (!start || !touch) return;
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) < TOUCH_AXIS_LOCK_PX) return;
+    touchStart.current = null;
+    handleScroll();
+  };
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: full-screen splash overlay
     <div
       className={`${styles.overlay} ${leaving ? styles.leaving : ""}`}
       style={{ "--fade": `${FADE_MS}ms` } as React.CSSProperties}
-      onWheel={handleWheel}
+      onWheel={handleScroll}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
     >
       <video ref={videoRef} src={videoSrc} autoPlay muted loop playsInline className={styles.video} onPlaying={handlePlaying} />
     </div>

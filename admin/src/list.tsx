@@ -98,11 +98,13 @@ export function List({ email }: { email: string }) {
   }
 
   React.useEffect(() => {
-    load().then((found) => {
-      if (found && found.length === 0 && !startedImport) {
-        startedImport = true;
-        bringIn();
-      }
+    load().then(async (found) => {
+      if (!found || found.length || startedImport) return;
+      startedImport = true;
+      // Only into storage that has never held projects: after the last one is
+      // deleted, the list stays empty. If that can't be checked, it stays too.
+      const { started } = await api.started().catch(() => ({ started: true }));
+      if (!started) bringIn();
     });
   }, []);
 

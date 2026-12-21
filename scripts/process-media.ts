@@ -90,7 +90,13 @@ const report = (entry: QueueEntry, status: Omit<ItemStatus, "at">) =>
   call(
     "POST",
     "/api/pipeline/status",
-    JSON.stringify({ project: entry.project, item: entry.item, preview: entry.type === "preview", status }),
+    JSON.stringify({
+      project: entry.project,
+      item: entry.item,
+      preview: entry.type === "preview",
+      version: entry.version,
+      status,
+    }),
     "application/json"
   );
 

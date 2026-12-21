@@ -51,7 +51,8 @@ export function App() {
   const switching = React.useRef(false);
 
   const goTo = async (next: View) => {
-    if (switching.current || next === view) return;
+    // A project's route counts as the gallery, so Home from a project still goes.
+    if (switching.current || (!projectId && next === view)) return;
     const handOver = !projectId && ((view === "gallery" && next === "index") || (view === "index" && next === "gallery"));
     if (!handOver) {
       navigate(VIEW_PATHS[next]);

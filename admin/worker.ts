@@ -19,7 +19,7 @@
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { deleteOldOriginals } from "./originals.ts";
-import { publishSite } from "./site-data.ts";
+import { publishSite, updateJson } from "./site-data.ts";
 import {
   CUTTER_PREFIX,
   type Item,
@@ -38,6 +38,7 @@ import {
   ROLES,
   SPLASH_PROJECT,
   type Splash,
+  type SplashVideo,
   type Status,
   shownOnSite,
 } from "./shared.ts";
@@ -298,8 +299,11 @@ async function saveProject(request: Request, env: Env, ctx: ExecutionContext, id
   if (create && !imported && project.published === undefined) project.published = false;
   await writeJson(env, keys.project(id), project);
   await remember(env, project);
-  const ids = await order(env);
-  if (!ids.includes(id)) await writeJson(env, keys.index, { order: [...ids, id] });
+  // Two projects made at once each keep their place (updateJson).
+  await updateJson<{ order: string[] }>(env.MEDIA, keys.index, (current) => {
+    const ids = current?.order ?? [];
+    return ids.includes(id) ? null : { order: [...ids, id] };
+  });
   await publishSite(env.MEDIA);
   return json(await getProject(env, id));
 }
@@ -374,7 +378,9 @@ async function deleteProject(env: Env, id: string) {
       cursor = listed.truncated ? listed.cursor : undefined;
     } while (cursor);
   }
-  await writeJson(env, keys.index, { order: (await order(env)).filter((p) => p !== id) });
+  await updateJson<{ order: string[] }>(env.MEDIA, keys.index, (current) => ({
+    order: (current?.order ?? []).filter((p) => p !== id),
+  }));
   await publishSite(env.MEDIA);
   return json({ deleted: id });
 }
@@ -395,11 +401,16 @@ async function removeOption(request: Request, env: Env) {
 // new order (the site follows it, through site.json).
 async function saveOrder(request: Request, env: Env) {
   const body = (await request.json()) as { order?: unknown };
-  const current = await order(env);
   const next = Array.isArray(body.order) ? body.order.filter((id): id is string => typeof id === "string") : [];
-  if (next.length !== current.length || new Set(next).size !== next.length || !next.every((id) => current.includes(id)))
-    return fail("The order has to list every project once.");
-  await writeJson(env, keys.index, { order: next });
+  // Checked against the order as it is when written, so a project made in the
+  // meantime isn't dropped.
+  const written = await updateJson<{ order: string[] }>(env.MEDIA, keys.index, (stored) => {
+    const current = stored?.order ?? [];
+    const complete =
+      next.length === current.length && new Set(next).size === next.length && next.every((id) => current.includes(id));
+    return complete ? { order: next } : null;
+  });
+  if (written?.order !== next) return fail("The order has to list every project once.");
   await publishSite(env.MEDIA);
   return json({ order: next });
 }
@@ -413,21 +424,25 @@ async function saveSplash(request: Request, env: Env, ctx: ExecutionContext) {
   const file = str(body.file, 300);
   if (!/^[\w-]+$/.test(item) || !file || body.original !== keys.splashOriginal(item, file)) return fail("Bad video.");
   if (!(await env.MEDIA.head(body.original))) return fail("The upload isn't there.");
-  const splash = (await readJson<Splash>(env, keys.splash)) ?? {};
-  if (splash.next && splash.next.item !== item)
-    await env.MEDIA.delete([splash.next.original, keys.process(SPLASH_PROJECT, splash.next.item)]);
-  const at = new Date().toISOString();
-  splash.next = {
-    item,
-    file,
-    original: body.original,
-    ...(typeof body.size === "number" ? { size: body.size } : {}),
-    state: "waiting",
-    at,
-  };
-  const entry: QueueEntry = { project: SPLASH_PROJECT, item, type: "splash", original: body.original, file };
+  const original = body.original;
+  const entry: QueueEntry = { project: SPLASH_PROJECT, item, type: "splash", original, file };
   await writeJson(env, keys.process(SPLASH_PROJECT, item), entry);
-  await writeJson(env, keys.splash, splash);
+  // Written only over the splash.json it was made from, so a splash the
+  // processing finishes at the same moment isn't undone (updateJson).
+  const replaced: { next?: SplashVideo } = {};
+  const splash = (await updateJson<Splash>(env.MEDIA, keys.splash, (current) => {
+    replaced.next = current?.next && current.next.item !== item ? current.next : undefined;
+    const next: Splash["next"] = {
+      item,
+      file,
+      original,
+      ...(typeof body.size === "number" ? { size: body.size } : {}),
+      state: "waiting",
+      at: new Date().toISOString(),
+    };
+    return { ...current, next };
+  })) as Splash;
+  if (replaced.next) await env.MEDIA.delete([replaced.next.original, keys.process(SPLASH_PROJECT, replaced.next.item)]);
   startProcessing(env, ctx);
   return json(splash);
 }
@@ -547,6 +562,10 @@ export default {
     try {
       if (path === "/api/me") return json({ email });
       if (path === "/api/projects" && method === "GET") return json(await listProjects(env));
+      // Whether storage has ever held projects (the order file is written with
+      // the first one and kept when the last is deleted): the list brings the
+      // site's projects in only when it hasn't.
+      if (path === "/api/started" && method === "GET") return json({ started: !!(await env.MEDIA.head(keys.index)) });
       if (path === "/api/options" && method === "GET") return json(await options(env));
       if (path === "/api/options/remove" && method === "POST") return await removeOption(request, env);
       if (path === "/api/cutter" && method === "GET") return json(await cutterList(env));

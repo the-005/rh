@@ -45,6 +45,33 @@ async function read<T>(bucket: R2Bucket, key: string): Promise<T | null> {
   return object ? ((await object.json()) as T) : null;
 }
 
+const UPDATE_TRIES = 10;
+
+/**
+ * Reads a JSON file in storage, makes its next version and writes it, but only
+ * if nothing else wrote the file in between (storage refuses the write when its
+ * etag has moved); then it reads and makes it again. Two writers at once (the
+ * admin and the processing, or two people) can't undo each other's change.
+ * `make` returns what to write, or null to leave the file as it is. A file that
+ * isn't there yet is written as it is: that only happens once.
+ */
+export async function updateJson<T>(
+  bucket: R2Bucket,
+  key: string,
+  make: (current: T | null) => T | null | Promise<T | null>
+): Promise<T | null> {
+  for (let tries = 0; tries < UPDATE_TRIES; tries++) {
+    const object = await bucket.get(key);
+    const current = object ? ((await object.json()) as T) : null;
+    const next = await make(current);
+    if (next === null) return current;
+    const options: R2PutOptions = { httpMetadata: { contentType: "application/json" } };
+    if (object) options.onlyIf = { etagMatches: object.etag };
+    if (await bucket.put(key, JSON.stringify(next), options)) return next;
+  }
+  throw new Error(`${key} kept changing while it was being written. Try again.`);
+}
+
 export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
   const order = (await read<{ order: string[] }>(bucket, keys.index))?.order ?? [];
   const splash = (await read<Splash>(bucket, keys.splash))?.current?.video;
@@ -99,7 +126,12 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
           project: id,
           type: "video",
           video: media(state.video),
-          ...(preview?.state === "done" && preview.video ? { preview: media(preview.video) } : {}),
+          // A preview made again keeps its file name, and browsers keep files
+          // for a day (worker/site.ts): when it was made goes in its address,
+          // so new cuts are a new file to them.
+          ...(preview?.state === "done" && preview.video
+            ? { preview: `${media(preview.video)}?v=${encodeURIComponent(preview.at)}` }
+            : {}),
         });
       }
     }
@@ -111,8 +143,8 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
   return { media: out, info, ...(splash ? { splash: media(splash) } : {}), built: new Date().toISOString() };
 }
 
+// Built and written only if no other publish wrote in between, so one built
+// from older projects or statuses can't land after one built from newer ones.
 export async function publishSite(bucket: R2Bucket) {
-  const site = await buildSite(bucket);
-  await bucket.put(SITE_KEY, JSON.stringify(site), { httpMetadata: { contentType: "application/json" } });
-  return site;
+  return (await updateJson<SiteData>(bucket, SITE_KEY, () => buildSite(bucket))) as SiteData;
 }

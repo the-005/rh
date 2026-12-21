@@ -28,7 +28,7 @@ import {
   type Splash,
   type Status,
 } from "../admin/shared.ts";
-import { publishSite, SITE_KEY, type SiteData } from "../admin/site-data.ts";
+import { publishSite, SITE_KEY, type SiteData, updateJson } from "../admin/site-data.ts";
 
 interface Env {
   ASSETS: Fetcher;
@@ -67,7 +67,10 @@ async function pipeline(request: Request, env: Env, url: URL) {
   if (url.pathname === "/api/pipeline/queue" && request.method === "GET") {
     const listed = await env.MEDIA.list({ prefix: PROCESS_PREFIX, limit: 100 });
     const entries = await Promise.all(
-      listed.objects.map(async (o) => (await (await env.MEDIA.get(o.key))?.json()) as QueueEntry | null)
+      listed.objects.map(async (o) => {
+        const object = await env.MEDIA.get(o.key);
+        return object ? { ...((await object.json()) as QueueEntry), version: object.etag } : null;
+      })
     );
     return json(entries.filter((e) => e !== null));
   }
@@ -128,16 +131,26 @@ async function pipeline(request: Request, env: Env, url: URL) {
   // How an item went. Once it's done (or failed) it leaves the queue. The
   // processing runs one item at a time, so status.json has a single writer.
   if (url.pathname === "/api/pipeline/status" && request.method === "POST") {
-    const body = (await request.json()) as { project: string; item: string; preview?: boolean; status: ItemStatus };
+    const body = (await request.json()) as {
+      project: string;
+      item: string;
+      preview?: boolean;
+      version?: string;
+      status: ItemStatus;
+    };
     if (!/^[\w-]+$/.test(body.project) || !/^[\w-]+$/.test(body.item)) return json({ error: "Bad item." }, 400);
-    if (body.project === SPLASH_PROJECT) return splashStatus(env, body.item, body.status);
+    if (body.project === SPLASH_PROJECT) return splashStatus(env, body.item, body.status, body.version);
     const statusKey = keys.status(body.project);
     const status = ((await (await env.MEDIA.get(statusKey))?.json()) as Status | null) ?? {};
     // A preview's status sits beside its video's, under its own id.
     status[body.preview ? previewStatusId(body.item) : body.item] = { ...body.status, at: new Date().toISOString() };
     await env.MEDIA.put(statusKey, JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
     if (body.status.state !== "processing") {
-      await env.MEDIA.delete(body.preview ? keys.processPreview(body.project, body.item) : keys.process(body.project, body.item));
+      await dequeue(
+        env,
+        body.preview ? keys.processPreview(body.project, body.item) : keys.process(body.project, body.item),
+        body.version
+      );
       // A finished item may be new on the site.
       await publishSite(env.MEDIA);
     }
@@ -147,32 +160,49 @@ async function pipeline(request: Request, env: Env, url: URL) {
   return json({ error: "Not found." }, 404);
 }
 
+// A finished item leaves the queue, unless its entry was saved again while it
+// was being made (a new version): that one stays, to be made next.
+async function dequeue(env: Env, key: string, version?: string) {
+  if (version) {
+    const entry = await env.MEDIA.head(key);
+    if (entry && entry.etag !== version) return;
+  }
+  await env.MEDIA.delete(key);
+}
+
 // How a new splash video went. Once it's made it goes on the site in place of
 // the last one, whose file goes. One replaced by a newer upload in the
-// meantime is only taken off the queue.
-async function splashStatus(env: Env, item: string, status: ItemStatus) {
-  const splash = ((await (await env.MEDIA.get(keys.splash))?.json()) as Splash | null) ?? {};
-  const next = splash.next?.item === item ? splash.next : null;
-  if (next && status.state === "processing") next.state = "processing";
-  if (next && status.state === "failed") Object.assign(next, { state: "failed", message: status.message });
-  if (next && status.state === "done" && status.video) {
-    const before = splash.current;
-    splash.current = {
-      item,
-      file: next.file,
-      original: next.original,
-      size: next.size,
-      video: status.video,
-      width: status.width,
-      height: status.height,
-      at: new Date().toISOString(),
-    };
-    delete splash.next;
-    if (before?.video) await env.MEDIA.delete(before.video);
-  }
-  if (next) await env.MEDIA.put(keys.splash, JSON.stringify(splash), { httpMetadata: { contentType: "application/json" } });
+// meantime is only taken off the queue. splash.json is written only over the
+// version this was worked out from (updateJson), so a newer upload saved at
+// the same moment isn't undone.
+async function splashStatus(env: Env, item: string, status: ItemStatus, version?: string) {
+  const replaced: { video?: string } = {};
+  await updateJson<Splash>(env.MEDIA, keys.splash, (stored) => {
+    replaced.video = undefined;
+    const next = stored?.next?.item === item ? { ...stored.next } : null;
+    if (!stored || !next) return null;
+    const splash: Splash = { ...stored, next };
+    if (status.state === "processing") next.state = "processing";
+    if (status.state === "failed") Object.assign(next, { state: "failed", message: status.message });
+    if (status.state === "done" && status.video) {
+      replaced.video = splash.current?.video;
+      splash.current = {
+        item,
+        file: next.file,
+        original: next.original,
+        size: next.size,
+        video: status.video,
+        width: status.width,
+        height: status.height,
+        at: new Date().toISOString(),
+      };
+      delete splash.next;
+    }
+    return splash;
+  });
+  if (replaced.video) await env.MEDIA.delete(replaced.video);
   if (status.state !== "processing") {
-    await env.MEDIA.delete(keys.process(SPLASH_PROJECT, item));
+    await dequeue(env, keys.process(SPLASH_PROJECT, item), version);
     await publishSite(env.MEDIA);
   }
   return json({ ok: true });

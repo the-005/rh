@@ -32,7 +32,9 @@ export async function loadSiteData() {
     if (!response.ok) return;
     const data = (await response.json()) as { media?: MediaItem[]; info?: Record<string, ProjectInfo>; splash?: string };
     if (typeof data.splash === "string" && data.splash) SPLASH = `/${data.splash}`;
-    if (Array.isArray(data.media) && data.media.length) {
+    // An empty list is the site as the admin has it (every project hidden),
+    // not a failed read: only those fall back to the built-in projects.
+    if (Array.isArray(data.media)) {
       MEDIA = data.media;
       INFO = data.info ?? {};
     }
