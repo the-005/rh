@@ -50,6 +50,7 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 export const api = {
   me: () => call<{ email: string }>("GET", "/api/me"),
   projects: () => call<Summary[]>("GET", "/api/projects"),
+  started: () => call<{ started: boolean }>("GET", "/api/started"),
   options: () => call<Options>("GET", "/api/options"),
   removeOption: (list: "kinds" | "roles", value: string) => call<Options>("POST", "/api/options/remove", { list, value }),
   deleteProject: (id: string) => call<{ deleted: string }>("DELETE", `/api/projects/${encodeURIComponent(id)}`),

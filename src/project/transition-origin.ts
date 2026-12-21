@@ -188,6 +188,8 @@ export function setCanvasPaused(paused: boolean): void {
 
 export function onCanvasPaused(listener: (paused: boolean) => void): () => void {
   pauseListeners.add(listener);
+  // A canvas that mounts after the pause (a direct link) starts paused too.
+  listener(canvasPaused);
   return () => pauseListeners.delete(listener);
 }
 

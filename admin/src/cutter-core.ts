@@ -93,15 +93,21 @@ export function mountCutter(o: CutterOptions) {
 
   async function open() {
     setStatus("Opening…");
+    // Closing disposes the open video's input; one that never opened (closed
+    // mid-way, or unreadable) is disposed here.
+    let input: Input | null = null;
     try {
-      const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(o.url) });
+      input = new Input({ formats: ALL_FORMATS, source: new UrlSource(o.url) });
       const track = await input.getPrimaryVideoTrack();
       if (!track) throw new Error("This file has no video track.");
       if (!(await track.canDecode()))
         throw new Error(`This browser can't read ${track.codec ?? "this"} video. It opens once it's compressed.`);
       const duration = await input.computeDuration();
       const stats = await track.computePacketStats(120);
-      if (!alive) return;
+      if (!alive) {
+        input.dispose();
+        return;
+      }
       cur = {
         input,
         track,
@@ -124,6 +130,7 @@ export function mountCutter(o: CutterOptions) {
       if (o.cuts) ready();
       else findCuts();
     } catch (error) {
+      if (input && cur?.input !== input) input.dispose();
       if (!alive) return;
       setStatus(error instanceof Error ? error.message : "Couldn't open this video");
       for (const b of buttons()) b.disabled = true;

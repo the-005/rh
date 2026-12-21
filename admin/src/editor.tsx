@@ -93,6 +93,14 @@ export function Editor({ id }: { id: string | null }) {
   const [dirty, setDirty] = React.useState(false);
   // Deleting asks once more, on the page.
   const [confirming, setConfirming] = React.useState(false);
+  // So does leaving for another page of the admin with changes unsaved: where to.
+  const [leavingTo, setLeavingTo] = React.useState<string | null>(null);
+  // Counts every edit, so a save only clears "Unsaved changes" if nothing was
+  // edited while it waited (it saves the project as it was when it started).
+  const edits = React.useRef(0);
+  // The files' previews made on this page, let go when their rows are removed
+  // or the page closes; each keeps its whole file in memory until then.
+  const objectUrls = React.useRef(new Set<string>());
   const [dragging, setDragging] = React.useState<string | null>(null);
   const [over, setOver] = React.useState(false);
   const listRef = React.useRef<HTMLOListElement>(null);
@@ -158,6 +166,13 @@ export function Editor({ id }: { id: string | null }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [uploading, dirty]);
 
+  React.useEffect(() => {
+    const urls = objectUrls.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+    };
+  }, []);
+
   // A line in the toolbar: what just happened, or what went wrong and what to do.
   const say = (text: string, error = false) => {
     setNotice(text);
@@ -165,6 +180,7 @@ export function Editor({ id }: { id: string | null }) {
   };
 
   const edit = (patch: Partial<Draft>) => {
+    edits.current++;
     setDraft((d) => ({ ...d, ...patch }));
     setDirty(true);
   };
@@ -211,6 +227,8 @@ export function Editor({ id }: { id: string | null }) {
     say(notes.join(" "));
     const rows: Row[] = accepted.map((file) => {
       const itemId = crypto.randomUUID().slice(0, 8);
+      const url = URL.createObjectURL(file);
+      objectUrls.current.add(url);
       const original = keys.original(projectId, itemId, file.name);
       const finished = upload(original, file, (progress) => editRow(itemId, { progress })).then(
         () => {
@@ -228,16 +246,18 @@ export function Editor({ id }: { id: string | null }) {
         file: file.name,
         original,
         size: file.size,
-        local: { url: URL.createObjectURL(file), progress: 0, state: "uploading", finished },
+        local: { url, progress: 0, state: "uploading", finished },
       };
     });
     if (!rows.length) return;
+    edits.current++;
     setDraft((d) => ({ ...d, items: [...d.items, ...rows] }));
     setDirty(true);
   }
 
   async function save() {
     say("");
+    const editsBefore = edits.current;
     const projectId = await ensureId();
     if (!projectId) return;
     const pending = draft.items.filter((i) => i.local?.state === "uploading");
@@ -269,7 +289,8 @@ export function Editor({ id }: { id: string | null }) {
         const locals = new Map(d.items.map((i) => [i.id, i.local]));
         return { ...d, items: saved.project.items.map((i) => ({ ...i, local: locals.get(i.id) })) };
       });
-      setDirty(false);
+      // Anything edited while this waited isn't in what was saved.
+      if (edits.current === editsBefore) setDirty(false);
       say("Saved.");
       holding.current = projectId;
       if (!id) {
@@ -339,7 +360,10 @@ export function Editor({ id }: { id: string | null }) {
     credits.map((c) => c.role)
   );
 
-  const back = { label: "Projects", onClick: () => navigate("/") };
+  // Closing the tab asks through beforeunload; going to another page of the
+  // admin doesn't fire it, so it asks here.
+  const leave = (to: string) => (dirty || uploading ? setLeavingTo(to) : navigate(to));
+  const back = { label: "Projects", onClick: () => leave("/") };
 
   if (id && !loaded)
     return (
@@ -496,7 +520,7 @@ export function Editor({ id }: { id: string | null }) {
                       type="button"
                       className="plain"
                       aria-label={`${hasPreview(item, loaded) ? "Edit" : "Create"} video preview for ${item.file}`}
-                      onClick={() => navigate(`/cutter/${encodeURIComponent(loaded.project.id)}/${encodeURIComponent(item.id)}`)}
+                      onClick={() => leave(`/cutter/${encodeURIComponent(loaded.project.id)}/${encodeURIComponent(item.id)}`)}
                     >
                       <Icon name={hasPreview(item, loaded) ? "edit" : "content_cut"} />
                       <span className="label">{hasPreview(item, loaded) ? "Edit Preview" : "Create Preview"}</span>
@@ -507,7 +531,13 @@ export function Editor({ id }: { id: string | null }) {
                     className="icon-button"
                     disabled={!!saving}
                     aria-label={`Remove ${item.file}`}
-                    onClick={() => edit({ items: draft.items.filter((i) => i.id !== item.id) })}
+                    onClick={() => {
+                      if (item.local) {
+                        URL.revokeObjectURL(item.local.url);
+                        objectUrls.current.delete(item.local.url);
+                      }
+                      edit({ items: draft.items.filter((i) => i.id !== item.id) });
+                    }}
                   >
                     <Icon name="delete" />
                   </button>
@@ -582,6 +612,15 @@ export function Editor({ id }: { id: string | null }) {
               say(e instanceof Error ? e.message : String(e), true);
             }
           }}
+        />
+      )}
+      {leavingTo && (
+        <Alert
+          title="Discard Changes?"
+          message="Your changes to this project haven’t been saved."
+          confirm="Discard"
+          onCancel={() => setLeavingTo(null)}
+          onConfirm={() => navigate(leavingTo)}
         />
       )}
     </Page>

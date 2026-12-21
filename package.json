@@ -14,8 +14,8 @@
     "lint": "npm run check:biome",
     "format": "biome check --write --unsafe",
     "preview": "vite preview",
-    "work:images": "node scripts/prepare-work.ts",
-    "research:images": "node scripts/prepare-research.ts"
+    "work:images": "node --experimental-strip-types scripts/prepare-work.ts",
+    "research:images": "node --experimental-strip-types scripts/prepare-research.ts"
   },
   "dependencies": {
     "@react-three/drei": "10.7.7",

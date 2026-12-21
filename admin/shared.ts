@@ -145,6 +145,11 @@ export type QueueEntry = {
   original?: string;
   file: string;
   pieces?: Piece[];
+  // Which saved version of the entry the processing took (its etag in
+  // storage, added by the queue's listing). A finished item leaves the queue
+  // only if the entry is still that one: new cuts saved while a preview was
+  // being made stay queued and are made next.
+  version?: string;
 };
 
 // How long an original stays in storage after it's uploaded (the owner,
