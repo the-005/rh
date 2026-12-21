@@ -106,6 +106,12 @@ export function App() {
         visible={!splashDismissed}
         videoSrc={SPLASH}
         onDismiss={(frame, aspect) => {
+          // With every project hidden there's no gallery to carry the frame
+          // into (the scene draws nothing, so it never says it's ready): just go.
+          if (!ALL_MEDIA.length) {
+            dismissSplash();
+            return;
+          }
           setSplashFrame(frame);
           setSplashAspect(aspect);
         }}
