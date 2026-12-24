@@ -167,7 +167,9 @@ const TOUCHING = 0.004;
 const GATHERS = 320;
 /** At most this many arrive in this long; the next ones wait their turn. */
 const AT_ONCE = 3;
-const TURN_MS = 270;
+const TURN_MS = 320;
+/** An image just beyond the screen's edge (at 1) begins to show here. */
+const EDGE = 1.03;
 /** Panned further than this, what lies ahead is composed anew. */
 const PANNED = 14;
 /** To each side it composes this far. */
@@ -309,14 +311,18 @@ export class Composer {
    * Marks what can be seen now: those stay. Where a pan slides one over another,
    * the farther makes way. And they take turns: images left at two different
    * places can come back at one moment, and more than AT_ONCE in a quarter
-   * second is more than one can take in, so the next waits a little.
+   * second is more than one can take in, so the next waits a little. So do those
+   * a rest had put out of sight in the fog, when the gallery moves again: they
+   * came back in a bundle.
    */
-  look(eye: Eye, now: number) {
+  look(eye: Eye, now: number, resting = false) {
+    const arrives = resting ? FOCUS : ARRIVED + 3;
     while (this.arrived.length && now - this.arrived[0] > TURN_MS) this.arrived.shift();
     const shown: { run: Run; box: Box }[] = [];
     for (const run of this.runs) {
-      if (!this.shows(run, run.depth, eye)) {
-        run.clear = 1;
+      if (!this.shows(run, run.depth, eye, eye.x, eye.y, EDGE)) {
+        // Beyond the edge it's dark, so it can still wait as it comes in.
+        run.clear = 0;
         run.here = false;
         continue;
       }
@@ -334,8 +340,8 @@ export class Composer {
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
-      if (clear < 0.1) run.here = false;
-      else if (!run.here && run.depth < ARRIVED + 3) {
+      if (clear < 0.1 || run.depth > arrives) run.here = false;
+      else if (!run.here) {
         // As a visit starts they're all just there.
         this.began ??= now;
         if (this.arrived.length < AT_ONCE || now - this.began < TURN_MS) {
@@ -361,10 +367,10 @@ export class Composer {
     return (run.gone + run.whole) / 2;
   }
 
-  private shows(run: Run, depth: number, eye: Eye, x = eye.x, y = eye.y) {
+  private shows(run: Run, depth: number, eye: Eye, x = eye.x, y = eye.y, edge = 1) {
     if (depth < run.gone || depth > LOST + 20) return false;
     const b = this.box(run, depth, x, y, eye);
-    return Math.abs(b.x) - b.w < 1 && Math.abs(b.y) - b.h < 1;
+    return Math.abs(b.x) - b.w < edge && Math.abs(b.y) - b.h < edge;
   }
 
   /** Where an image is, this far along a way. */
@@ -1007,7 +1013,7 @@ export class Composer {
         bigFor++;
         const place = tall ? -box.y : box.x;
         third += place;
-        cost += sample.large ? 1.2 : -0.9;
+        cost += sample.large ? 1.2 : -1.3;
       }
       // One of them at least is solid, and not all of them tiny.
       if (!sample.solid) cost += depth < SOLID ? -1.1 : 0.5;
