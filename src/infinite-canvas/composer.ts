@@ -52,6 +52,8 @@ export type Run = {
   middle: boolean;
   /** When it came up inside the window, not over its edge or out of the fog, and over how long. */
   rose?: { at: number; over: number };
+  /** It missed its turn as it came in, or made way for another: it stays out for this pass, rather than come up inside the window. */
+  out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
 };
@@ -176,7 +178,7 @@ const TOUCHING = 0.004;
 const GATHERS = 320;
 /** At most three come to be seen in this long; the next one waits its turn. */
 const TURN_MS = 285;
-/** From its turn until it's clearly seen takes about this long: over the edge, out of the fog, and coming up gently. */
+/** From its turn until it's clearly seen takes about this long: over the edge, out of the fog, and coming up in an empty middle (rise). */
 const SEEN_AFTER_MS = { edge: 35, fog: 75, gently: 140 };
 /** At rest this long with nothing in the middle, one comes up there, over this long. */
 const RISES_AFTER_MS = 220;
@@ -341,6 +343,7 @@ export class Composer {
       if (!run.on) {
         run.clear = 1;
         run.here = false;
+        run.out = false;
         run.rose = undefined;
         continue;
       }
@@ -348,6 +351,9 @@ export class Composer {
       const box = this.box(run, run.depth, eye.x, eye.y, eye);
       run.inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
       run.middle = inMiddle(box);
+      // Back in the fog it can come out of it again.
+      if (run.depth > SOLID) run.out = false;
+      if (run.out) continue;
       shown.push({ run, box });
     }
     // The one under the cursor is in front of all others. Those that already made way stay
@@ -365,6 +371,7 @@ export class Composer {
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
       run.clear = clear;
+      if (clear < 0.1 && run.here && run.depth < SOLID) run.out = true;
     }
   }
 
@@ -380,6 +387,11 @@ export class Composer {
   turn(run: Run, wish: number) {
     const now = this.time;
     if (!run.on) return 0;
+    if (run.out) {
+      if (run.here) this.here--;
+      run.here = false;
+      return 0;
+    }
     if (run.here) {
       if (wish < 0.03) {
         run.here = false;
@@ -390,8 +402,12 @@ export class Composer {
       if (wish <= ASKS) return wish;
       const starting = now - (this.began ?? now) < 300;
       const full = this.here >= this.rules.most;
-      // It waited, and is well inside by now: it comes up gently.
-      const gently = !starting && (run.rose !== undefined || (run.inside && run.depth < SOLID && run.depth > run.whole * 1.15));
+      // It didn't have its turn over the edge and is inside by now.
+      if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) {
+        run.out = true;
+        return 0;
+      }
+      const gently = run.rose !== undefined;
       const seen = now + (gently ? SEEN_AFTER_MS.gently : run.depth > SOLID ? SEEN_AFTER_MS.fog : SEEN_AFTER_MS.edge);
       const times = [...this.seenAt.filter((time) => Math.abs(time - seen) < TURN_MS), seen].sort((a, b) => a - b);
       const its = times.indexOf(seen);
@@ -401,7 +417,6 @@ export class Composer {
       run.here = true;
       run.seen = true;
       this.here++;
-      if (gently && !run.rose) run.rose = { at: now, over: 380 };
     }
     if (!run.rose) return wish;
     const t = (now - run.rose.at) / run.rose.over;
@@ -518,6 +533,7 @@ export class Composer {
     let n = 0;
     let moving = 0;
     for (const run of this.near) {
+      if (run.out) continue;
       const { depth, x, y } = this.along(run, way, at, eye);
       if (depth < this.nearest(run) * 0.92 || depth > LOST + 12) continue;
       const box = this.box(run, depth, x, y, eye);
@@ -792,7 +808,7 @@ export class Composer {
     const width = height * aspect;
     if (width > rules.widest * 2 * depth * eye.halfX) return null;
     const size: Size = spot.h > rules.large * 0.9 ? "large" : spot.h > rules.anchor ? "medium" : "small";
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, on: false, inside: false, middle: false, spare: false };
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, out: false, on: false, inside: false, middle: false, spare: false };
     const top = Math.max(rules.sizes[size].top, Math.min(rules.sizes.large.top, spot.h * 1.3));
     const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * Math.min(1, rules.widest * 1.15)));
     const over = size === "large" ? 0.08 : 0.16;
@@ -1022,7 +1038,7 @@ export class Composer {
     const { aspect } = this.shapes[picture];
     const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
     const width = height * aspect;
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, on: false, inside: false, middle: false, spare: false };
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, out: false, on: false, inside: false, middle: false, spare: false };
     const limit = (top: number) => {
       // At rest it's there or it isn't, halfway between the two (scene.tsx, nearStrength).
       const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * rules.widest));
