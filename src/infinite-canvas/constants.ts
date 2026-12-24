@@ -1,10 +1,40 @@
-import { run } from "~/src/utils";
+import { AS_BEFORE, FEEL } from "./feel";
 
-export const CHUNK_SIZE = 160;
+/** One cell of the lattice the images sit in, two in each of its three layers. 160 until 23 Dec: a sixth more
+ *  images since, so there are always enough on the way to come into sight one after another (spacing.ts). */
+export const CHUNK_SIZE = AS_BEFORE ? 160 : 148;
 export const RENDER_DISTANCE = 2;
 export const CHUNK_FADE_MARGIN = 1;
 export const MAX_VELOCITY = 3.2;
 export const NEAR_FADE_END = 70;
+/**
+ * An image right at the camera (23 Dec): fully there from this deep, gone at
+ * NEAR_GONE, about as tall as the window, easing between. It used to thin out
+ * all the way to the camera (70 to 0), so one could hang there four windows
+ * tall and barely visible, tinting half the page.
+ */
+export const NEAR_FULL = 80;
+export const NEAR_GONE = 30;
+/** One coming the other way, from behind the camera, is there from this deep, and gone at ARRIVE_GONE: out of nowhere it was
+ *  three quarters of the window tall while still see-through. Those flying at you still grow as they did. */
+export const ARRIVE_FULL = 125;
+export const ARRIVE_GONE = 52;
+/** However fast it goes by, it takes at least about this long to go: at full speed it starts at 115. */
+export const NEAR_PASS_MS = 180;
+/** …the speed for that eased over about this long: taken as it is, images close by dropped as a scroll began. */
+export const PACE_EASE_MS = 200;
+/** Coming to rest (slower than this through depth, in units a millisecond), one caught in between goes all the way: gone, or fully there… */
+export const REST_SPEED = 0.05;
+/** …over about this long… */
+export const REST_SETTLE_MS = 180;
+/** …and back to its depth's strength about this long once the gallery moves. */
+export const REST_LEAVE_MS = 90;
+/** Images ease to their strength over about this long (a tenth of the way each frame at 120Hz, as it was)… */
+export const FADE_MS = 79;
+/** …and over this as they come from the camera's side, which at full speed they'd cross in a tenth of a second. */
+export const FADE_IN_NEAR_MS = 130;
+/** A picture that arrives after its image is already in view fades in over this long, not in a blink. */
+export const FADE_IN_LATE_MS = 500;
 export const DEPTH_FADE_START = 340;
 export const DEPTH_FADE_END = 520;
 export const INVIS_THRESHOLD = 0.01;
@@ -38,6 +68,31 @@ export const WHEEL_DEPTH_PER_PX = (0.012 * 5) / (1 - VELOCITY_DECAY);
 /** The wheel's moves reach the gallery over about this long, as touch's do (TOUCH_SMOOTH_MS):
  *  wheel events don't arrive in step with frames. */
 export const WHEEL_SMOOTH_MS = 40;
+
+// The wheel and the trackpad (wheel.ts; 23 Dec). Chosen by trying thousands of
+// settings against three swipes, gentle, normal and hard: a gentle one's top
+// speed is under half a hard one's (it was 91%), the gallery has moved about 16
+// units 0.1s into a normal one (5), and it rests 0.4 to 0.8s after one ends.
+// `?feel=alt` floats: a softer push, a longer glide, the distances of before 23 Dec.
+const FLOATS = FEEL === "alt";
+/** The speed the hardest flick tends to, in depth units a millisecond (a hard one reaches 0.47; the old limit was 0.384). */
+export const WHEEL_TOP = 0.522;
+/** How the speed grows with the fingers' pace (pixels a millisecond): WHEEL_TOP × (pace ÷ (pace + WHEEL_HALF)) to the power WHEEL_CURVE. */
+export const WHEEL_HALF = 3.15;
+export const WHEEL_CURVE = 0.486;
+/** The pace is the pixels of the last this many milliseconds, over the time they took… */
+export const WHEEL_WINDOW_MS = 25;
+/** …evened out over about this long. */
+export const WHEEL_HAND_MS = FLOATS ? 45 : 18;
+/** The gallery picks up speed by at most this much a millisecond, a steady push: 0 to 0.4 in 0.1s. */
+export const WHEEL_PUSH = FLOATS ? 0.0024 : 0.0039;
+/** …easing in over about this long as it gets there. */
+export const WHEEL_NEAR_MS = FLOATS ? 45 : 23;
+/** As the fingers slow or lift, its speed falls away over about this long. */
+export const WHEEL_GLIDE_MS = FLOATS ? 560 : 400;
+/** …and a little more each millisecond, so it comes to rest instead of creeping. */
+export const WHEEL_SETTLE = FLOATS ? 0.00006 : 0.000085;
+
 export const INITIAL_CAMERA_Z = 50;
 /** How far the camera leans toward the cursor (mouse parallax), in world units at a screen edge. */
 export const PARALLAX_AMOUNT = 8;
@@ -102,25 +157,3 @@ export const TOUCH_GLIDE_SHED_MS = 200;
 export const TOUCH_FLING_WINDOW_MS = 80;
 /** …unless they had been still for this long before lifting: then it's none. */
 export const TOUCH_FLING_STALE_MS = 50;
-
-export type ChunkOffset = {
-  dx: number;
-  dy: number;
-  dz: number;
-  dist: number;
-};
-
-export const CHUNK_OFFSETS: ChunkOffset[] = run(() => {
-  const maxDist = RENDER_DISTANCE + CHUNK_FADE_MARGIN;
-  const offsets: ChunkOffset[] = [];
-  for (let dx = -maxDist; dx <= maxDist; dx++) {
-    for (let dy = -maxDist; dy <= maxDist; dy++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const dist = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
-        if (dist > maxDist) continue;
-        offsets.push({ dx, dy, dz, dist });
-      }
-    }
-  }
-  return offsets;
-});

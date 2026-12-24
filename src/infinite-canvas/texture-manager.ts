@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { isGalleryAway, whenImagesMayLoad } from "~/src/splash/hold";
+import { AS_BEFORE } from "./feel";
 import type { MediaItem } from "./types";
 
 // Getting images to the GPU without stalling a frame (the owner, 7 Nov: the
@@ -113,7 +114,20 @@ const FAST_MS = 150;
 let loadMs = 400;
 /** While another page is the view (src/splash/hold.ts), this many. */
 const AWAY_LOADS = 2;
-type Queued = { key: string; src: string; item: MediaItem; texture: THREE.Texture; now: boolean; since: number; at: number };
+type Queued = {
+  key: string;
+  src: string;
+  item: MediaItem;
+  texture: THREE.Texture;
+  now: boolean;
+  soon: boolean;
+  since: number;
+  at: number;
+};
+/** While the gallery moves, this many at a time of those nobody is waiting for on screen: their
+ *  arrivals cost the frames they land in. */
+const MOVING_LOADS = 2;
+let galleryMoves = false;
 /** Decoded images waiting for the GPU beyond this, no more start: a computer's are ~4MB each. */
 const MAX_WAITING = 16;
 const queued = new Map<string, Queued>();
@@ -129,10 +143,18 @@ whenImagesMayLoad(() => {
 // canvas is stopped under another page (view-shrink.ts), a couple at a time.
 setInterval(() => pump(), 250);
 
+/** Whether this image is on the GPU, ready to show. */
+export const isLoaded = (item: MediaItem) => textureCache.get(item.canvasUrl)?.userData.uploaded === true;
+
 /** A plane on screen (or flying home with a closing project's image) is waiting for this one: it goes next. */
 export const wantNow = (item: MediaItem) => {
   const q = queued.get(item.canvasUrl);
   if (q) q.now = true;
+};
+/** An image out of sight comes back with this one next: it goes after the ones on screen, before the rest. */
+export const wantSoon = (item: MediaItem) => {
+  const q = queued.get(item.canvasUrl);
+  if (q) q.soon = true;
 };
 
 function pump() {
@@ -143,11 +165,13 @@ function pump() {
     ready.length + striping.length < MAX_WAITING
   ) {
     let next: Queued | undefined;
-    for (const q of queued.values())
+    for (const q of queued.values()) {
       if (q.now) {
         next = q;
         break;
       }
+      if (q.soon) next ??= q;
+    }
     if (!next)
       // Once each plane has had a frame to say it's on screen (or a moment, with the canvas stopped).
       for (const q of queued.values())
@@ -156,6 +180,7 @@ function pump() {
           break;
         }
     if (!next) return;
+    if (galleryMoves && !next.now && loading >= MOVING_LOADS) return;
     queued.delete(next.key);
     loading++;
     load(next).finally(() => {
@@ -223,7 +248,7 @@ export const getTexture = (item: MediaItem, onLoad?: (texture: THREE.Texture) =>
   // The texture exists at once; its image arrives later, as with TextureLoader,
   // once its turn in the downloads comes (pump).
   const texture = new THREE.Texture();
-  queued.set(key, { key, src, item, texture, now: false, since: frame, at: performance.now() });
+  queued.set(key, { key, src, item, texture, now: false, soon: false, since: frame, at: performance.now() });
   textureCache.set(key, texture);
   return texture;
 };
@@ -306,6 +331,35 @@ const sendStrip = (renderer: THREE.WebGLRenderer) => {
   }
 };
 
+/** The gallery's pictures, for loading the ones no image has carried yet (fillAtRest). */
+let pool: MediaItem[] = [];
+export const setPool = (items: MediaItem[]) => {
+  pool = items;
+};
+/** At rest this long, with nothing else to load, those come in one at a time… */
+const FILL_AFTER_MS = 1500;
+/** …this far apart, so a short visit doesn't download them all. */
+const FILL_EVERY_MS = 300;
+/** Those, which nobody waits for: on a computer they go up a strip a frame at rest too. */
+const unhurried = new Set<string>();
+let restingSince = 0;
+let filled = 0;
+function fillAtRest(moving: boolean) {
+  // Not on a phone, often on mobile data: there, what the scrolling asks for.
+  if (PHONE) return;
+  const now = performance.now();
+  if (moving || !restingSince) restingSince = now;
+  if (now - restingSince < FILL_AFTER_MS || loading || queued.size || ready.length || striping.length || isGalleryAway()) return;
+  // A visitor saving data gets the ones their scrolling asks for.
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+  while (filled < pool.length && textureCache.has(pool[filled].canvasUrl)) filled++;
+  if (filled < pool.length) {
+    unhurried.add(pool[filled].canvasUrl);
+    getTexture(pool[filled]);
+  }
+  restingSince = now - FILL_AFTER_MS + FILL_EVERY_MS;
+}
+
 /** Once a frame, from the frame loop: start the next downloads, and send what
  *  has arrived to the GPU. On a computer, one strip a frame while the gallery
  *  moves, where a dropped frame shows; a whole image's (STRIPS) while it rests
@@ -316,13 +370,22 @@ const sendStrip = (renderer: THREE.WebGLRenderer) => {
  *  UPLOAD_BUDGET_MS. */
 export function uploadTextures(renderer: THREE.WebGLRenderer, moving: boolean) {
   frame++;
+  galleryMoves = moving && !AS_BEFORE;
+  if (!AS_BEFORE) fillAtRest(moving);
   pump();
   if (striping.length) {
-    for (let n = moving ? 1 : STRIPS; n > 0 && striping.length; n--) sendStrip(renderer);
+    for (let n = moving || unhurried.has(striping[0].key) ? 1 : STRIPS; n > 0 && striping.length; n--) sendStrip(renderer);
     return;
   }
+  // On a phone one image a frame while the gallery moves (23 Dec): the time this
+  // takes here is the page's; several in one frame held up the graphics
+  // process for 50 to 100ms, a stall in the middle of a swipe.
   const start = performance.now();
-  for (let first = true; ready.length && (first || performance.now() - start < UPLOAD_BUDGET_MS); first = false) {
+  for (
+    let first = true;
+    ready.length && (first || ((!moving || AS_BEFORE) && performance.now() - start < UPLOAD_BUDGET_MS));
+    first = false
+  ) {
     const { key, texture, image, bitmap } = ready.shift() as (typeof ready)[number];
     texture.image = image;
     setUp(texture, bitmap);

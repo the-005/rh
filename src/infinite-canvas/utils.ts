@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { hashString, seededRandom } from "~/src/utils";
+import { clamp, hashString, seededRandom } from "~/src/utils";
 import { CHUNK_SIZE } from "./constants";
 import { tuning } from "./tuning";
 import type { PlaneData } from "./types";
@@ -155,6 +155,34 @@ export const generateChunkPlanesCached = (cx: number, cy: number, cz: number): P
   evictPlaneCache();
   return planes;
 };
+
+/**
+ * How many cells the lattice reaches from the camera's, each way, for this
+ * view (23 Dec): enough that an image is always in place before it can come
+ * over the window's edge. It was three each way, the last of them hidden,
+ * whatever the window's shape: too few across a wide one, where images popped
+ * up in the middle of a pan, and too many above and below it.
+ */
+export function latticeReach(tan: number, aspect: number) {
+  const cells = (half: number, image: number) => clamp(Math.ceil((half + image + REACH_SPARE) / CHUNK_SIZE), 2, 6);
+  return { x: cells(REACH_DEPTH * tan * aspect, 27), y: cells(REACH_DEPTH * tan, 15) };
+}
+/** Images show as deep as this (at a twentieth of their strength)… */
+const REACH_DEPTH = 430;
+/** …and are in place this far outside the window, for a fast pan. Not more: at 60 some phones kept 270 images for their 210. */
+const REACH_SPARE = 46;
+
+const offsetsByReach = new Map<string, { dx: number; dy: number; dz: number }[]>();
+export function latticeOffsets({ x, y }: { x: number; y: number }) {
+  const key = `${x},${y}`;
+  let offsets = offsetsByReach.get(key);
+  if (!offsets) {
+    offsets = [];
+    for (let dx = -x; dx <= x; dx++) for (let dy = -y; dy <= y; dy++) for (let dz = -1; dz <= 1; dz++) offsets.push({ dx, dy, dz });
+    offsetsByReach.set(key, offsets);
+  }
+  return offsets;
+}
 
 export const shouldThrottleUpdate = (lastUpdateTime: number, throttleMs: number, currentTime: number): boolean => {
   return currentTime - lastUpdateTime >= throttleMs;
