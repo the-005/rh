@@ -120,7 +120,7 @@ export const LAPTOP: Rules = {
   ],
   most: 8,
   sizes: {
-    large: { from: 0.24, to: 0.4, top: 0.56, enter: 0.5 },
+    large: { from: 0.31, to: 0.44, top: 0.57, enter: 0.5 },
     medium: { from: 0.125, to: 0.2, top: 0.42, enter: 0.34 },
     small: { from: 0.078, to: 0.105, top: 0.24, enter: 0.2 },
   },
@@ -159,6 +159,8 @@ const AHEAD = 460;
 const STEP = 12;
 /** …and looks at an image's stay this often. */
 const LOOK = 18;
+/** It makes sure of the middle this many steps further on. */
+const HOLES = 2;
 /** Two images arrive at least this far apart (at most three in a quarter second of a brisk scroll). */
 const APART = 24;
 /** Two images this close (a share of the screen's height) count as touching: the farther has made way by then. */
@@ -612,8 +614,9 @@ export class Composer {
     const n = first.n;
     const short = first.want - n;
     // Nothing in the middle soon, now or a little later: one that holds it. Or fewer than it should hold: one more.
-    const bare = !first.middle || !this.sample(way, first.at + 2 * STEP, eye).middle;
-    if (bare && first.moving < this.rules.most && this.add(way, at, eye, true)) return;
+    let hole = first.middle ? -1 : first.at;
+    for (let n = 1; n <= HOLES && hole < 0; n++) if (!this.sample(way, first.at + n * STEP, eye).middle) hole = first.at + n * STEP;
+    if (hole >= 0 && first.moving < this.rules.most && this.add(way, at, eye, true, hole)) return;
     if (short > 0.5) this.add(way, at, eye, false);
   }
 
@@ -816,10 +819,16 @@ export class Composer {
   }
 
   /** Tries many images that would come into sight there, and places the best. */
-  private add(way: Way, at: number, eye: Eye, middle: boolean): boolean {
+  private add(way: Way, at: number, eye: Eye, middle: boolean, hole = -1): boolean {
     const scrolls = "scroll" in way;
     const from = scrolls || !middle ? at : Math.max(0, at - 120);
-    return this.best(way, from, eye, TRIES, (noLarge) => this.invent(way, at, eye, noLarge, middle));
+    return this.best(way, from, eye, hole < 0 ? TRIES : 2 * TRIES, (noLarge) => {
+      const run = this.invent(way, at, eye, noLarge, middle);
+      if (!run || hole < 0) return run;
+      // It has to hold the middle just where nothing does.
+      const { depth, x, y } = this.along(run, way, hole, eye);
+      return depth > this.nearest(run) && depth < FOCUS && inMiddle(this.box(run, depth, x, y, eye)) ? run : null;
+    });
   }
 
   /** Tries this many of what `make` comes up with, and places the best. */
@@ -1026,7 +1035,7 @@ export class Composer {
         bigFor++;
         const place = tall ? -box.y : box.x;
         third += place;
-        cost += sample.large ? 1.2 : -1.3;
+        cost += sample.large ? 1.2 : -2;
       }
       // One of them at least is solid, and not all of them tiny.
       if (!sample.solid) cost += depth < SOLID ? -1.1 : 0.5;
@@ -1041,7 +1050,7 @@ export class Composer {
     if (arriving && stays < 4) return Number.POSITIVE_INFINITY;
     if (!stays) return 0;
     // One that never reaches the screen's edge dissolves where it stands, or comes up there: the larger, the odder.
-    if (this.enters(run, eye) <= this.nearest(run) * 1.02) cost += run.size === "large" ? 4 : run.size === "medium" ? 1 : 0;
+    if (this.enters(run, eye) <= this.nearest(run) * 1.02) cost += run.size === "large" ? 2.5 : run.size === "medium" ? 1 : 0;
     if (bigFor) {
       // Large ones take turns left, centre and right (top, middle and bottom on a phone).
       const at = third / bigFor;
