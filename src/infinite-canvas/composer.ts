@@ -190,8 +190,10 @@ type Sample = {
   /** How far along the way. */
   at: number;
   boxes: { run: Run; box: Box; close: number }[];
-  /** How many of them count as in view. */
+  /** How many of them count as in view as the gallery rests… */
   n: number;
+  /** …and while it moves, those still in the fog too. */
+  moving: number;
   want: number;
   middle: boolean;
   large: boolean;
@@ -394,6 +396,7 @@ export class Composer {
     const thirds: [number, number, number] = [0, 0, 0];
     const tall = eye.halfY > eye.halfX;
     let n = 0;
+    let moving = 0;
     for (const run of this.near) {
       const { depth, x, y } = this.along(run, way, at, eye);
       if (depth < this.nearest(run) * 0.92 || depth > LOST + 12) continue;
@@ -401,6 +404,7 @@ export class Composer {
       if (Math.abs(box.x) - box.w > 1 || Math.abs(box.y) - box.h > 1) continue;
       const counts = depth >= this.nearest(run) && depth < FOCUS;
       boxes.push({ run, box, close: 1 / depth });
+      if (depth >= this.nearest(run) && depth < LOST) moving++;
       if (!counts) continue;
       n++;
       if (depth < SOLID) solid = true;
@@ -411,7 +415,7 @@ export class Composer {
       tallest = Math.max(tallest, box.h);
     }
     const s = "scroll" in way ? this.want(this.scroll + way.scroll * at, eye.x, eye.y) : this.want(this.scroll, eye.x + way.x * at, eye.y + way.y * at);
-    return { at, boxes, n, want: s, middle, large, smallest, tallest, solid, thirds };
+    return { at, boxes, n, moving, want: s, middle, large, smallest, tallest, solid, thirds };
   }
 
   /** Of all the images there are, those that could come into sight within what's composed ahead. */
@@ -525,11 +529,11 @@ export class Composer {
   private step(scroll: 1 | -1, at: number, eye: Eye) {
     const way = { scroll } as const;
     if (this.kind !== "site") this.gatherings(way, at, eye);
-    const first = this.sample(way, at + LOOK, eye);
+    const first = this.sample(way, at + LOST - FOCUS + STEP, eye);
     const n = first.n;
     const short = first.want - n;
     // Fewer than it should hold, or nothing in the middle soon: one more.
-    if (short > 0.5 || (!first.middle && n < this.rules.most)) this.add(way, at, eye, !first.middle);
+    if (short > 0.5 || (!first.middle && first.moving < this.rules.most)) this.add(way, at, eye, !first.middle);
   }
 
   /** Where a scene or a family comes together a little further on, its images are placed first. */
@@ -668,8 +672,8 @@ export class Composer {
   private beside(way: { x: number; y: number }, eye: Eye): boolean {
     for (let at = 14; at <= BESIDE; at += BESIDE_STEP) {
       const view = this.sample(way, at + 10, eye);
-      if (!view.middle && at > 50 && view.n < this.rules.most && this.add(way, at + 10, eye, true)) return true;
-      if (view.want - view.n > 0.5 && this.add(way, at, eye, false)) return true;
+      if (!view.middle && at > 50 && view.moving < this.rules.most && this.add(way, at + 10, eye, true)) return true;
+      if (view.want - view.n > 0.5 && view.moving < this.rules.most && this.add(way, at, eye, false)) return true;
     }
     return false;
   }
@@ -885,9 +889,10 @@ export class Composer {
         const gap = Math.max(gapX * eye.halfX, gapY * eye.halfY) / eye.halfY;
         if (gap < 0.2) near += (0.2 - gap) * 2;
       }
-      if (depth < nearest || depth > FOCUS) continue;
+      if (depth < nearest || depth > LOST) continue;
+      if (sample.moving + 1 > rules.most) return Number.POSITIVE_INFINITY;
+      if (depth > FOCUS) continue;
       const n = sample.n + 1;
-      if (n > rules.most) return Number.POSITIVE_INFINITY;
       stays++;
       const beyond = n - sample.want;
       cost += beyond > 0.6 ? ((beyond - 0.2) ** 2 * 7) / sample.want : -0.25;
