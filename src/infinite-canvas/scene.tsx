@@ -703,7 +703,8 @@ function MediaPlane({
       hidden || isDimmedPlane(regKey)
         ? 0
         : hovered
-          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (HOVER_FADES ? nearFade : 1)
+          ? // One of the composer's goes at the camera like the rest: it's up to three times the lattice's size, and would fill the window.
+            naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (HOVER_FADES || placed ? nearFade : 1)
           : naturalTarget;
     if (AS_BEFORE) {
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
@@ -713,7 +714,7 @@ function MediaPlane({
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge.
-      if ((!hovered || HOVER_FADES) && absDepth < (placed ? placed.whole : depthFadeNear))
+      if ((!hovered || HOVER_FADES || placed) && absDepth < (placed ? placed.whole : depthFadeNear))
         state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
     }
 
@@ -823,7 +824,7 @@ function MediaPlane({
         visible={false}
         geometry={PLANE_GEOMETRY}
         // What the canvas's cursor looks for (imageUnder).
-        userData={{ clickable: true }}
+        userData={{ clickable: true, run: placed }}
         onClick={(e) => {
           const mesh = meshRef.current;
           const mat = materialRef.current;
@@ -1809,7 +1810,7 @@ function SceneController({
       composer.setRules(halfY > eye.halfX ? PHONE : LAPTOP);
       composer.move(depthStep, eye);
       if (!frozen) {
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, cameraGridRef.current.rest > 0.5);
+        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, cameraGridRef.current.rest > 0.1, (hoveredImage?.userData.run as Run | undefined) ?? null);
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
         composer.compose(eye, {
           scroll: cameraGridRef.current.down ? 1 : -1,

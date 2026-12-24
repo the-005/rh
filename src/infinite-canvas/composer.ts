@@ -122,7 +122,7 @@ export const LAPTOP: Rules = {
   sizes: {
     large: { from: 0.24, to: 0.4, top: 0.56, enter: 0.5 },
     medium: { from: 0.125, to: 0.2, top: 0.42, enter: 0.34 },
-    small: { from: 0.07, to: 0.1, top: 0.24, enter: 0.2 },
+    small: { from: 0.078, to: 0.105, top: 0.24, enter: 0.2 },
   },
   widest: 0.52,
   large: 0.36,
@@ -145,7 +145,7 @@ export const PHONE: Rules = {
   sizes: {
     large: { from: 0.19, to: 0.28, top: 0.42, enter: 0.38 },
     medium: { from: 0.11, to: 0.16, top: 0.33, enter: 0.27 },
-    small: { from: 0.055, to: 0.08, top: 0.2, enter: 0.17 },
+    small: { from: 0.06, to: 0.085, top: 0.2, enter: 0.17 },
   },
   widest: 0.86,
   large: 0.26,
@@ -168,6 +168,8 @@ const GATHERS = 320;
 /** At most this many arrive in this long; the next ones wait their turn. */
 const AT_ONCE = 3;
 const TURN_MS = 320;
+/** Until then one in the fog stays this faint. */
+const WAITING = 0.08;
 /** An image just beyond the screen's edge (at 1) begins to show here. */
 const EDGE = 1.03;
 /** Panned further than this, what lies ahead is composed anew. */
@@ -315,39 +317,49 @@ export class Composer {
    * a rest had put out of sight in the fog, when the gallery moves again: they
    * came back in a bundle.
    */
-  look(eye: Eye, now: number, resting = false) {
-    const arrives = resting ? FOCUS : ARRIVED + 3;
+  look(eye: Eye, now: number, resting = false, held: Run | null = null) {
     while (this.arrived.length && now - this.arrived[0] > TURN_MS) this.arrived.shift();
+    // As a visit starts they're all just there.
+    this.began ??= now;
+    const starting = now - this.began < TURN_MS;
     const shown: { run: Run; box: Box }[] = [];
+    let here = 0;
     for (const run of this.runs) {
-      if (!this.shows(run, run.depth, eye, eye.x, eye.y, EDGE)) {
-        // Beyond the edge it's dark, so it can still wait as it comes in.
+      // Beyond the edge it's dark, so it can still wait as it comes in; so is one still behind the camera's reach.
+      if (run.depth < run.gone * 1.04 || !this.shows(run, run.depth, eye, eye.x, eye.y, EDGE)) {
         run.clear = 0;
         run.here = false;
         continue;
       }
+      if (run.here) here++;
       shown.push({ run, box: this.box(run, run.depth, eye.x, eye.y, eye) });
     }
-    // Those that already made way stay behind until they're clear, or two at one depth would swap back and forth.
-    shown.sort((a, b) => Number(a.run.clear < 0.5) - Number(b.run.clear < 0.5) || a.run.depth - b.run.depth);
+    // The one under the cursor is in front of all others. Those that already made way stay
+    // behind until they're clear, or two at one depth would swap back and forth.
+    const rank = (run: Run) => (run === held ? 0 : run.here && run.clear >= 0.5 ? 1 : 2);
+    shown.sort((a, b) => rank(a.run) - rank(b.run) || a.run.depth - b.run.depth);
     for (let i = 0; i < shown.length; i++) {
       const { run, box } = shown[i];
       let clear = 1;
       for (let j = 0; j < i; j++) {
         const { run: other, box: o } = shown[j];
-        if (other.clear < 0.5 || other.depth < this.nearest(other)) continue;
+        if (other.clear < 0.5) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
-      if (clear < 0.1 || run.depth > arrives) run.here = false;
-      else if (!run.here) {
-        // As a visit starts they're all just there.
-        this.began ??= now;
-        if (this.arrived.length < AT_ONCE || now - this.began < TURN_MS) {
+      if (run.here && (clear < 0.1 || (resting && run.depth > FOCUS))) {
+        run.here = false;
+        here--;
+      }
+      // Near enough to be clearly seen, it takes its turn: not with three others, nor into a full view.
+      if (!run.here && run.depth < ARRIVED + 3) {
+        const may = clear >= 0.1 && !(resting && run.depth > FOCUS);
+        if (may && (starting || (this.arrived.length < AT_ONCE && here < this.rules.most))) {
           run.here = true;
+          here++;
           this.arrived.push(now);
-        } else clear = Math.min(clear, 0.2 / Math.max(0.2, throughFog(run.depth)), run.depth > SOLID ? 1 : 0);
+        } else clear = Math.min(clear, run.depth > SOLID ? WAITING / throughFog(run.depth) : 0);
       }
       run.clear = clear;
       if (clear > 0.1) run.seen = true;
@@ -1024,10 +1036,12 @@ export class Composer {
       cost += 0.3 * (3 * sample.thirds[here] - sample.n) * (sample.n > 1 ? 1 : 0.5);
       // Something big and something small together.
       const small = Math.min(sample.smallest, box.h);
-      if (big >= 2.1 * small) cost -= 0.55;
+      if (big >= 2.1 * small) cost -= 0.9;
     }
     if (arriving && stays < 4) return Number.POSITIVE_INFINITY;
     if (!stays) return 0;
+    // One that never reaches the screen's edge dissolves where it stands, or comes up there: the larger, the odder.
+    if (this.enters(run, eye) <= this.nearest(run) * 1.02) cost += run.size === "large" ? 4 : run.size === "medium" ? 1 : 0;
     if (bigFor) {
       // Large ones take turns left, centre and right (top, middle and bottom on a phone).
       const at = third / bigFor;
