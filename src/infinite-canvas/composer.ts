@@ -71,7 +71,12 @@ export function throughFog(depth: number) {
   const f = clamp((depth - FOG_NEAR) / (FOG_FAR - FOG_NEAR), 0, 1);
   return 1 - f * f * (3 - 2 * f);
 }
-/** From this deep on an image is as good as gone (a tenth of its strength)… */
+/**
+ * As the gallery comes to rest the view comes into focus: what's nearer than
+ * this is all there, what's deeper is gone (scene.tsx). Nothing hangs half seen.
+ */
+export const FOCUS = (FOG_NEAR + FOG_FAR) / 2;
+/** From this deep on an image is as good as gone while the gallery moves (a tenth of its strength)… */
 const LOST = 396;
 /** …at this depth it has clearly arrived (a quarter)… */
 const ARRIVED = 381;
@@ -394,7 +399,7 @@ export class Composer {
       if (depth < this.nearest(run) * 0.92 || depth > LOST + 12) continue;
       const box = this.box(run, depth, x, y, eye);
       if (Math.abs(box.x) - box.w > 1 || Math.abs(box.y) - box.h > 1) continue;
-      const counts = depth >= this.nearest(run) && depth < LOST;
+      const counts = depth >= this.nearest(run) && depth < FOCUS;
       boxes.push({ run, box, close: 1 / depth });
       if (!counts) continue;
       n++;
@@ -880,7 +885,7 @@ export class Composer {
         const gap = Math.max(gapX * eye.halfX, gapY * eye.halfY) / eye.halfY;
         if (gap < 0.2) near += (0.2 - gap) * 2;
       }
-      if (depth < nearest || depth > LOST) continue;
+      if (depth < nearest || depth > FOCUS) continue;
       const n = sample.n + 1;
       if (n > rules.most) return Number.POSITIVE_INFINITY;
       stays++;

@@ -60,7 +60,7 @@ import {
   WHEEL_DEPTH_PER_PX,
   WHEEL_SMOOTH_MS,
 } from "./constants";
-import { Composer, type Eye, FOG_FAR, FOG_NEAR, LAPTOP, PHONE, type Run } from "./composer";
+import { Composer, type Eye, FOCUS, FOG_FAR, FOG_NEAR, LAPTOP, PHONE, type Run, throughFog } from "./composer";
 import styles from "./style.module.css";
 import { AS_BEFORE, HOVER_FADES } from "./feel";
 import { COMPOSED, LOOK } from "./look";
@@ -145,7 +145,7 @@ function strengthOf(mesh: THREE.Object3D, camera: THREE.Camera) {
   if (depth >= (camera as THREE.PerspectiveCamera).far) return 0;
   let top: THREE.Object3D = mesh;
   while (top.parent) top = top.parent;
-  const fog = (top as THREE.Scene).fog as THREE.Fog | null;
+  const fog = material.fog ? ((top as THREE.Scene).fog as THREE.Fog | null) : null;
   return material.opacity * (1 - (fog ? THREE.MathUtils.smoothstep(depth, fog.near, fog.far) : 0));
 }
 
@@ -671,9 +671,10 @@ function MediaPlane({
 
     const gridFade = placed || inReach(chunkCx - cam.cx, chunkCy - cam.cy, cam.reach) ? 1 : 0;
 
-    // The composer's fade in the fog alone.
-    const farFade =
-      placed || absDepth <= depthFadeStart
+    // The composer's fade in the fog, and come into focus as the gallery rests.
+    const farFade = placed
+      ? Math.sqrt(lerp(throughFog(absDepth), absDepth < FOCUS ? 1 : 0, cam.rest))
+      : absDepth <= depthFadeStart
         ? 1
         : Math.max(0, 1 - (absDepth - depthFadeStart) / Math.max(depthFadeEnd - depthFadeStart, 0.0001));
     // Close to the camera it keeps the way it came there until it's clear of it.
@@ -854,7 +855,8 @@ function MediaPlane({
           onMediaClick(media, getMeshScreenRect(mesh, e.camera));
         }}
       >
-        <meshBasicMaterial ref={materialRef} transparent opacity={0} side={THREE.DoubleSide} depthTest={false} />
+        {/* The composer's images fade in the fog by their opacity (farFade), so they can come into focus at rest. */}
+        <meshBasicMaterial ref={materialRef} transparent opacity={0} side={THREE.DoubleSide} depthTest={false} fog={!placed} />
       </mesh>
       {showLabel && labelTexture && (
         <sprite ref={labelRef} visible={false} position={[0, displayScale.y / 2 + 3, 0]} scale={[12, 3, 1]}>
