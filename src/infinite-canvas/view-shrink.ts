@@ -48,9 +48,11 @@ function offsetFor(key: string) {
 function run(next: "shrinking" | "growing", settled: Phase) {
   phase = next;
   startedAt = performance.now();
+  tellCovered();
   return new Promise<void>((resolve) =>
     setTimeout(() => {
       if (phase === next) phase = settled;
+      tellCovered();
       resolve();
     }, SHRINK_NEAR_MS + SHRINK_SPREAD_MS)
   );
@@ -63,6 +65,7 @@ export const growGallery = () => (phase === "shown" ? Promise.resolve() : run("g
 /** Away at once, as on a direct link to the index, so leaving it can still grow them back. */
 export const hideGallery = () => {
   phase = "hidden";
+  tellCovered();
 };
 /** Whether the gallery's images are fully there: hovering and clicking only count then. */
 export const galleryShown = () => phase === "shown";
@@ -75,4 +78,31 @@ export function galleryScale(key: string, depth: number): number {
   const duration = SHRINK_FAR_MS + (SHRINK_NEAR_MS - SHRINK_FAR_MS) * near;
   const t = clamp01((performance.now() - startedAt - offsetFor(key)) / duration);
   return phase === "shrinking" ? 1 - easeIn(t) : easeOut(t);
+}
+
+/**
+ * Out of sight, the gallery stops drawing (20 Dec): its frame loop cost ~75ms
+ * of the main thread a second under the pages that cover it, about a third of
+ * a phone's. Covered once its images are away under the index, and under
+ * research and about (setBehindPage, from src/app); the canvas stops as it
+ * does under a project (scene.tsx) and starts again as the gallery comes back,
+ * before it grows.
+ */
+let behindPage = false;
+let covered = false;
+const coverListeners = new Set<(covered: boolean) => void>();
+function tellCovered() {
+  const now = phase === "hidden" || behindPage;
+  if (now === covered) return;
+  covered = now;
+  for (const listener of coverListeners) listener(covered);
+}
+export const setBehindPage = (behind: boolean) => {
+  behindPage = behind;
+  tellCovered();
+};
+export function onGalleryCovered(listener: (covered: boolean) => void): () => void {
+  coverListeners.add(listener);
+  listener(covered);
+  return () => coverListeners.delete(listener);
 }

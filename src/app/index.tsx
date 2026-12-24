@@ -4,18 +4,24 @@ import { AboutPage } from "~/src/about";
 import { Frame, type View } from "~/src/frame";
 import { IndexPage } from "~/src/index-page";
 import { InfiniteCanvas } from "~/src/infinite-canvas";
-import { BEAT_MS, growGallery, hideGallery, INDEX_OUT_MS, shrinkGallery } from "~/src/infinite-canvas/view-shrink";
+import { BEAT_MS, growGallery, hideGallery, INDEX_OUT_MS, setBehindPage, shrinkGallery } from "~/src/infinite-canvas/view-shrink";
 import type { MediaItem } from "~/src/infinite-canvas/types";
-import { ProjectPage } from "~/src/project";
 import { setPendingTransition } from "~/src/project/transition-origin";
 import { ResearchPage } from "~/src/research";
 import { SettingsPanel } from "~/src/settings";
 import { SplashVideo } from "~/src/splash";
-import { releaseAll } from "~/src/splash/hold";
+import { releaseAll, setGalleryAway } from "~/src/splash/hold";
 import { MEDIA, SPLASH } from "~/src/work/data";
 
 // What the site shows, loaded before the app (src/work/data).
 const ALL_MEDIA: MediaItem[] = MEDIA;
+
+// The project page, with GSAP, which only it uses, is a script of its own,
+// fetched as the app first draws (20 Dec): bundled with the app it was 33KB
+// more for the first paint to wait for, 1.3s to 1.6s on a phone's connection.
+// By the time an image can be clicked it's long in.
+const loadProjectPage = () => import("~/src/project");
+const ProjectPage = React.lazy(() => loadProjectPage().then((m) => ({ default: m.ProjectPage })));
 
 const VIEW_PATHS: Record<View, string> = { gallery: "/", index: "/index", research: "/research", about: "/about" };
 
@@ -28,6 +34,9 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function App() {
   const [location, navigate] = useLocation();
+  React.useEffect(() => {
+    void loadProjectPage();
+  }, []);
   const [splashFrame, setSplashFrame] = React.useState<string | null>(null);
   const [splashAspect, setSplashAspect] = React.useState(16 / 9);
   const [splashDismissed, setSplashDismissed] = React.useState(SKIP_SPLASH);
@@ -72,6 +81,11 @@ export function App() {
     setPendingView(null);
     switching.current = false;
   };
+
+  // The gallery's downloads trickle while another page is the view (src/splash/hold.ts).
+  React.useEffect(() => setGalleryAway(view !== "gallery" || !!projectId), [view, projectId]);
+  // Research and about cover the gallery, which stops drawing under them (view-shrink.ts).
+  React.useEffect(() => setBehindPage((view === "research" || view === "about") && !projectId), [view, projectId]);
 
   // Whatever the route (the back button included): the gallery's images are
   // away under the index, and back whenever the gallery is the view.
@@ -131,7 +145,11 @@ export function App() {
       {view === "research" && !projectId && <ResearchPage />}
       {view === "about" && !projectId && <AboutPage />}
       {view === "index" && !projectId && <IndexPage leaving={leavingIndex} />}
-      {projectId && <ProjectPage key={projectId} id={projectId} onClose={() => navigate("/")} />}
+      {projectId && (
+        <React.Suspense fallback={null}>
+          <ProjectPage key={projectId} id={projectId} onClose={() => navigate("/")} />
+        </React.Suspense>
+      )}
       <SettingsPanel />
     </>
   );

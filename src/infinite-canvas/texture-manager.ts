@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { whenImagesMayLoad } from "~/src/splash/hold";
+import { isGalleryAway, whenImagesMayLoad } from "~/src/splash/hold";
 import type { MediaItem } from "./types";
 
 // Getting images to the GPU without stalling a frame (the owner, 7 Nov: the
@@ -9,6 +9,12 @@ import type { MediaItem } from "./types";
 // several arriving together, as they do when scrolling fast, don't all land on
 // one frame.
 const UPLOAD_BUDGET_MS = 4;
+// On a computer each image goes up in this many strips across it, one strip a
+// frame, and shows once the last is in (20 Dec). Sent whole, a 1000px image
+// cost the browser's GPU process 2–8ms in the frame it went up in (61 of the 62
+// long GPU stretches while scrolling followed one), a dropped frame at 120Hz,
+// though the page itself spent next to nothing on it; a quarter costs ~0.1ms.
+const STRIPS = 4;
 
 // Phones draw each image at most this many pixels on its long side, from the
 // same 1000px copy: on a phone no image in the gallery is ever shown above
@@ -25,6 +31,16 @@ const textureCache = new Map<string, THREE.Texture>();
 const loadCallbacks = new Map<string, Set<(tex: THREE.Texture) => void>>();
 const loader = new THREE.ImageLoader();
 const ready: { key: string; texture: THREE.Texture; image: Source; bitmap?: boolean }[] = [];
+/** A computer's images waiting to go up, cut in strips; `next` is the strip the next frame sends. */
+const striping: {
+  key: string;
+  texture: THREE.Texture;
+  width: number;
+  height: number;
+  rows: number;
+  strips: ImageBitmap[];
+  next: number;
+}[] = [];
 
 const isTextureLoaded = (tex: THREE.Texture) => tex.userData.uploaded === true;
 
@@ -35,22 +51,28 @@ const phoneSize = (item: MediaItem) => {
   return { width: Math.max(1, Math.round(item.width * scale)), height: Math.max(1, Math.round(item.height * scale)) };
 };
 
-// On a phone, the file is decoded straight to that size off the main thread
-// (createImageBitmap from the downloaded file) and sent to the GPU as it is.
-// Shrinking it in a canvas from the loaded image, as it was, decoded it again
-// on the main thread inside a frame, ~7ms each with the CPU slowed to a
-// phone's, and copying a bitmap into a canvas cost ~9ms more: the dropped
-// frames in the flight into a project (the owner, 7 Nov: "a slight
-// jitteriness during the movement from gallery to project"). A bitmap goes up
-// as stored, top row first, whatever flipY says (browsers differ on that), so
-// it's uploaded unflipped and turned the right way up by the texture's own
-// coordinates (uploadTextures). Checked in Chrome and WebKit (Safari 26.4):
-// the size asked for, the right way up.
-const loadSmall = async (src: string, item: MediaItem): Promise<ImageBitmap> => {
+// The file is decoded off the main thread into a bitmap (createImageBitmap
+// from the downloaded file), on a phone straight to that size, and sent to the
+// GPU as it is. On a phone, shrinking it in a canvas from the loaded image, as
+// it was, decoded it again on the main thread inside a frame, ~7ms each with
+// the CPU slowed to a phone's, and copying a bitmap into a canvas cost ~9ms
+// more: the dropped frames in the flight into a project (the owner, 7 Nov: "a
+// slight jitteriness during the movement from gallery to project"). On a
+// computer the loaded <img> itself went up, 3–4ms each and up to 12ms in the
+// frame (a bitmap: ~0.4ms), most of a 120Hz frame, so images arriving as you
+// scroll dropped frames (20 Dec, "doesn't feel smooth anymore"). A bitmap
+// goes up as stored, top row first, whatever flipY says (browsers differ on
+// that), so it's uploaded unflipped and turned the right way up by the
+// texture's own coordinates (uploadTextures). Checked in Chrome and WebKit
+// (Safari 26.4): the size asked for, the right way up. No colour conversion:
+// the copies are sRGB (scripts/media.ts), as the canvas draws them.
+const loadBitmap = async (src: string, item: MediaItem): Promise<ImageBitmap> => {
   const response = await fetch(src);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const blob = await response.blob();
+  if (!PHONE) return createImageBitmap(blob, { colorSpaceConversion: "none" });
   const { width, height } = phoneSize(item);
-  return createImageBitmap(await response.blob(), {
+  return createImageBitmap(blob, {
     resizeWidth: width,
     resizeHeight: height,
     resizeQuality: "high",
@@ -71,6 +93,108 @@ const shrink = (image: HTMLImageElement, item: MediaItem): Source => {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(image, 0, 0, width, height);
   return canvas;
+};
+
+// Downloads, the ones on screen first (20 Dec, Lighthouse). The gallery asks
+// for every plane's image as the plane mounts, ~170 at once on a first visit
+// (7MB), half of them for planes nobody can see yet: fogged far off, or in the
+// ring kept ready for a pan. Sharing one connection, the few on screen waited
+// on all of them. Now MAX_LOADS download at a time: first the ones a plane on
+// screen is waiting for (wantNow, from MediaPlane), then the rest, so a pan
+// still finds them ready. Under the intro splash none start until the video
+// plays (src/splash/hold.ts).
+const MAX_LOADS = 8;
+/** On a fast connection (an image in under FAST_MS), this many: at 8 the last
+ *  images were still arriving, each costing a phone a little work, seconds into
+ *  the visit, after 170 at once had long finished. */
+const FAST_LOADS = 24;
+const FAST_MS = 150;
+/** How long images have been taking, downloaded and decoded (a running average). */
+let loadMs = 400;
+/** While another page is the view (src/splash/hold.ts), this many. */
+const AWAY_LOADS = 2;
+type Queued = { key: string; src: string; item: MediaItem; texture: THREE.Texture; now: boolean; since: number; at: number };
+/** Decoded images waiting for the GPU beyond this, no more start: a computer's are ~4MB each. */
+const MAX_WAITING = 16;
+const queued = new Map<string, Queued>();
+let loading = 0;
+/** Frames run, so a plane mounted this frame has a frame to say it's on screen. */
+let frame = 0;
+let mayLoad = false;
+whenImagesMayLoad(() => {
+  mayLoad = true;
+  pump();
+});
+// The frame loop pumps every frame; this keeps the downloads going while the
+// canvas is stopped under another page (view-shrink.ts), a couple at a time.
+setInterval(() => pump(), 250);
+
+/** A plane on screen (or flying home with a closing project's image) is waiting for this one: it goes next. */
+export const wantNow = (item: MediaItem) => {
+  const q = queued.get(item.canvasUrl);
+  if (q) q.now = true;
+};
+
+function pump() {
+  while (
+    mayLoad &&
+    loading < (isGalleryAway() ? AWAY_LOADS : loadMs < FAST_MS ? FAST_LOADS : MAX_LOADS) &&
+    queued.size &&
+    ready.length + striping.length < MAX_WAITING
+  ) {
+    let next: Queued | undefined;
+    for (const q of queued.values())
+      if (q.now) {
+        next = q;
+        break;
+      }
+    if (!next)
+      // Once each plane has had a frame to say it's on screen (or a moment, with the canvas stopped).
+      for (const q of queued.values())
+        if (q.since < frame - 1 || performance.now() - q.at > 250) {
+          next = q;
+          break;
+        }
+    if (!next) return;
+    queued.delete(next.key);
+    loading++;
+    load(next).finally(() => {
+      loading--;
+      pump();
+    });
+  }
+}
+
+// Downloads and decodes one image, then leaves it for uploadTextures.
+const load = ({ key, src, item, texture }: Queued): Promise<void> => {
+  const started = performance.now();
+  if (typeof createImageBitmap === "function")
+    return loadBitmap(src, item)
+      .then((image) => {
+        loadMs = loadMs * 0.7 + (performance.now() - started) * 0.3;
+        if (PHONE) ready.push({ key, texture, image, bitmap: true });
+        else return cut(key, texture, image);
+      })
+      .catch((err) => console.error("Texture load failed:", key, err));
+  return new Promise((resolve) => {
+    loader.load(
+      src,
+      (image) => {
+        // Decoded now, off the main thread, so sending it to the GPU later
+        // doesn't decode it in the middle of a frame.
+        image
+          .decode()
+          .catch(() => {})
+          .then(() => ready.push({ key, texture, image: PHONE ? shrink(image, item) : image }))
+          .then(() => resolve());
+      },
+      undefined,
+      (err) => {
+        console.error("Texture load failed:", key, err);
+        resolve();
+      }
+    );
+  });
 };
 
 export const getTexture = (item: MediaItem, onLoad?: (texture: THREE.Texture) => void): THREE.Texture => {
@@ -96,65 +220,114 @@ export const getTexture = (item: MediaItem, onLoad?: (texture: THREE.Texture) =>
   // route, or every texture 404s when the app is entered via /project/x.
   const src = key.startsWith("/") || key.includes("://") ? key : `/${key}`;
 
-  // The texture exists at once; its image arrives later, as with TextureLoader.
-  // Under the intro splash the download waits for the video (src/splash/hold.ts).
+  // The texture exists at once; its image arrives later, as with TextureLoader,
+  // once its turn in the downloads comes (pump).
   const texture = new THREE.Texture();
-  whenImagesMayLoad(() => {
-    if (PHONE && typeof createImageBitmap === "function") {
-      loadSmall(src, item)
-        .then((image) => ready.push({ key, texture, image, bitmap: true }))
-        .catch((err) => console.error("Texture load failed:", key, err));
-      return;
-    }
-    loader.load(
-      src,
-      (image) => {
-        // Decoded now, off the main thread, so sending it to the GPU later
-        // doesn't decode it in the middle of a frame.
-        image
-          .decode()
-          .catch(() => {})
-          .then(() => ready.push({ key, texture, image: PHONE ? shrink(image, item) : image }));
-      },
-      undefined,
-      (err) => console.error("Texture load failed:", key, err)
-    );
-  });
-
+  queued.set(key, { key, src, item, texture, now: false, since: frame, at: performance.now() });
   textureCache.set(key, texture);
   return texture;
 };
 
-/** Once a frame, from the frame loop: send the images that have arrived to the
- *  GPU, at least one and then as many as fit in UPLOAD_BUDGET_MS, and tell the
- *  planes waiting on them. */
-export function uploadTextures(renderer: THREE.WebGLRenderer) {
+// A computer's bitmap cut into STRIPS strips across (off the frame), then let
+// go: the strips go up one a frame (uploadTextures) and are let go in turn.
+const cut = async (key: string, texture: THREE.Texture, image: ImageBitmap) => {
+  const { width, height } = image;
+  const rows = Math.ceil(height / STRIPS);
+  const strips = await Promise.all(
+    Array.from({ length: Math.ceil(height / rows) }, (_, i) =>
+      createImageBitmap(image, 0, i * rows, width, Math.min(rows, height - i * rows))
+    )
+  );
+  image.close();
+  striping.push({ key, texture, width, height, rows, strips, next: 0 });
+};
+
+// How every gallery texture is drawn. A bitmap went up top row first
+// (loadBitmap), so it's read bottom to top.
+const setUp = (texture: THREE.Texture, bitmap?: boolean) => {
+  if (bitmap) {
+    texture.flipY = false;
+    texture.repeat.set(1, -1);
+    texture.offset.set(0, 1);
+  }
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.colorSpace = THREE.SRGBColorSpace;
+};
+
+// The texture is on the GPU: tell the planes waiting on it.
+const done = (key: string, texture: THREE.Texture) => {
+  texture.userData.uploaded = true;
+  loadCallbacks.get(key)?.forEach((cb) => {
+    try {
+      cb(texture);
+    } catch (err) {
+      console.error(`Callback failed: ${JSON.stringify(err)}`);
+    }
+  });
+  loadCallbacks.delete(key);
+};
+
+// The next strip of the first computer image waiting to go up.
+const sendStrip = (renderer: THREE.WebGLRenderer) => {
+  const job = striping[0];
+  const { texture, strips } = job;
+  if (job.next === 0) {
+    // Its room on the GPU first, at full size with its mipmaps, and nothing
+    // in it yet (dataReady false: three allocates without sending).
+    texture.image = { width: job.width, height: job.height };
+    setUp(texture, true);
+    texture.source.dataReady = false;
+    texture.needsUpdate = true;
+    renderer.initTexture(texture);
+  }
+  // The strip straight into three's texture. Not renderer.copyTextureToTexture:
+  // it reads five settings back from the GPU each time, and in Chrome each
+  // read waits on the GPU process, up to 35ms a strip.
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const { __webglTexture } = renderer.properties.get(texture) as { __webglTexture: WebGLTexture };
+  renderer.state.bindTexture(gl.TEXTURE_2D, __webglTexture);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  const strip = strips[job.next];
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, job.next * job.rows, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+  const last = job.next === strips.length - 1;
+  // The mipmaps are made once, from the whole image, with the last strip.
+  if (last) gl.generateMipmap(gl.TEXTURE_2D);
+  renderer.state.unbindTexture();
+  strip.close();
+  job.next++;
+  if (last) {
+    striping.shift();
+    done(job.key, texture);
+  }
+};
+
+/** Once a frame, from the frame loop: start the next downloads, and send what
+ *  has arrived to the GPU. On a computer, one strip a frame while the gallery
+ *  moves, where a dropped frame shows; a whole image's (STRIPS) while it rests
+ *  or the intro splash covers it, where it doesn't. A strip a frame throughout
+ *  filled it at 15 images a second at 60Hz: after the splash, a scroll moved
+ *  into images that hadn't come yet, and the gallery stood half empty.
+ *  Otherwise whole images, at least one and then as many as fit in
+ *  UPLOAD_BUDGET_MS. */
+export function uploadTextures(renderer: THREE.WebGLRenderer, moving: boolean) {
+  frame++;
+  pump();
+  if (striping.length) {
+    for (let n = moving ? 1 : STRIPS; n > 0 && striping.length; n--) sendStrip(renderer);
+    return;
+  }
   const start = performance.now();
   for (let first = true; ready.length && (first || performance.now() - start < UPLOAD_BUDGET_MS); first = false) {
     const { key, texture, image, bitmap } = ready.shift() as (typeof ready)[number];
     texture.image = image;
-    if (bitmap) {
-      // Uploaded top row first (loadSmall), so read bottom to top.
-      texture.flipY = false;
-      texture.repeat.set(1, -1);
-      texture.offset.set(0, 1);
-    }
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = true;
-    texture.anisotropy = 4;
-    texture.colorSpace = THREE.SRGBColorSpace;
+    setUp(texture, bitmap);
     texture.needsUpdate = true;
     renderer.initTexture(texture);
-    texture.userData.uploaded = true;
-
-    loadCallbacks.get(key)?.forEach((cb) => {
-      try {
-        cb(texture);
-      } catch (err) {
-        console.error(`Callback failed: ${JSON.stringify(err)}`);
-      }
-    });
-    loadCallbacks.delete(key);
+    done(key, texture);
   }
 }

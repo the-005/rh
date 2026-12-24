@@ -16,6 +16,7 @@ import {
   stageTransitionSource,
   takeSwapWaiter,
 } from "~/src/project/transition-origin";
+import { type FrameClock, frameClock } from "~/src/frame-clock";
 import { backgroundOf, getSettings, subscribeSettings } from "~/src/settings/store";
 import { previewsMayPlay } from "~/src/splash/hold";
 import { useIsTouchDevice } from "~/src/use-is-touch-device";
@@ -28,6 +29,7 @@ import {
   INVIS_THRESHOLD,
   KEYBOARD_SPEED,
   MAX_VELOCITY,
+  MOTION_FRAME_MS,
   PARALLAX_AMOUNT,
   RENDER_DISTANCE,
   TOUCH_AXIS_LOCK_PX,
@@ -44,10 +46,12 @@ import {
   TOUCH_SMOOTH_MS,
   VELOCITY_DECAY,
   VELOCITY_LERP,
+  WHEEL_DEPTH_PER_PX,
+  WHEEL_SMOOTH_MS,
 } from "./constants";
 import styles from "./style.module.css";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
-import { getTexture, uploadTextures } from "./texture-manager";
+import { getTexture, uploadTextures, wantNow } from "./texture-manager";
 import { askTilt, readTilt, startTilt } from "./tilt";
 import type { ChunkData, InfiniteCanvasProps, MediaItem, PlaneData } from "./types";
 import { tuning } from "./tuning";
@@ -58,9 +62,12 @@ import {
   getChunkUpdateThrottleMs,
   shouldThrottleUpdate,
 } from "./utils";
-import { galleryScale, galleryShown } from "./view-shrink";
+import { galleryScale, galleryShown, onGalleryCovered } from "./view-shrink";
 
 const PLANE_GEOMETRY = new THREE.PlaneGeometry(1, 1);
+
+/** On trial: `?wheel=direct` moves through depth with the trackpad, not eased (WHEEL_DEPTH_PER_PX). */
+const WHEEL_DIRECT = new URLSearchParams(window.location.search).get("wheel") === "direct";
 
 /** Camera distance at which the flying hero plane parks — inside the fog-free
  *  zone and close enough that nothing meaningfully overlaps it. */
@@ -128,7 +135,7 @@ type CameraGridState = {
   camY: number;
   /** The window is taller than it's wide: the gallery splits top/bottom, not left/right. */
   portrait: boolean;
-  /** Per-frame Z velocity applied to image depth offsets (not camera). */
+  /** This frame's move through depth, applied to image depth offsets (not camera). */
   scrollDelta: number;
   /** Running sum of all scrollDelta values since session start. Used to sync
    *  absoluteZOffset when a MediaPlane remounts after its chunk leaves/re-enters view. */
@@ -244,6 +251,21 @@ function MediaPlane({
 
     const wanted = getMediaOverride(regKey, state.lastCycle);
     if (wanted !== override) setOverride(wanted);
+    // Still waiting for its image while on screen (near enough, in front of
+    // the fog, within the view), or carrying a closing project's image: its
+    // download goes next (texture-manager.ts). The rest wait their turn.
+    if (state.readyFor !== media) {
+      const cam = cameraGridRef.current;
+      const camera = _state.camera as THREE.PerspectiveCamera;
+      const z = ((state.absoluteZOffset % tuning.depthFadeEnd) + tuning.depthFadeEnd) % tuning.depthFadeEnd;
+      const reach = z * Math.tan((camera.fov * Math.PI) / 360) + tuning.maxSize;
+      const onScreen =
+        Math.max(Math.abs(chunkCx - cam.cx), Math.abs(chunkCy - cam.cy), Math.abs(chunkCz - cam.cz)) <= RENDER_DISTANCE &&
+        z < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY) &&
+        Math.abs(state.cycleX - cam.camX) < reach * camera.aspect &&
+        Math.abs(state.cycleY - cam.camY) < reach;
+      if (wanted || onScreen) wantNow(media);
+    }
     if (!material || !mesh) return;
     // Tell a waiting project page the swap is on screen: this plane's texture is
     // the override's, loaded and bound.
@@ -869,6 +891,8 @@ type ControllerState = {
   mouse: { x: number; y: number };
   lastMouse: { x: number; y: number };
   scrollAccum: number;
+  /** `?wheel=direct`: what the wheel moved that the gallery hasn't shown yet, in depth units. */
+  wheelMove: number;
   isDragging: boolean;
   lastTouches: Touch[];
   lastTouchDist: number;
@@ -887,8 +911,9 @@ type ControllerState = {
    *  come to rest (0: no glide on that axis), the speed above that which falls away
    *  first (a fast pan's), and how far into it we are, in milliseconds; null when still. */
   glide: { v: Vec3; ms: Vec3; shed: Vec3; t: number } | null;
-  lastFrameAt: number;
-  /** How long the last frame took, in milliseconds. */
+  /** The frame loop's time, in whole frames of the screen. */
+  clock: FrameClock;
+  /** How long the last frame took, in milliseconds, in whole frames of the screen. */
   frameMs: number;
   lastChunkKey: string;
   lastChunkUpdate: number;
@@ -904,6 +929,7 @@ const createInitialState = (camZ: number): ControllerState => ({
   mouse: { x: 0, y: 0 },
   lastMouse: { x: 0, y: 0 },
   scrollAccum: 0,
+  wheelMove: 0,
   isDragging: false,
   lastTouches: [],
   lastTouchDist: 0,
@@ -914,7 +940,7 @@ const createInitialState = (camZ: number): ControllerState => ({
   touchSamples: [],
   lastTouchAt: 0,
   glide: null,
-  lastFrameAt: 0,
+  clock: frameClock(),
   frameMs: 16.7,
   lastChunkKey: "",
   lastChunkUpdate: 0,
@@ -1014,7 +1040,8 @@ function SceneController({
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      s.scrollAccum += e.deltaY * 0.012;
+      if (WHEEL_DIRECT) s.wheelMove += e.deltaY * WHEEL_DEPTH_PER_PX;
+      else s.scrollAccum += e.deltaY * 0.012;
     };
 
     // Touch (constants.ts): one finger swipes through depth (up and down) or
@@ -1180,20 +1207,22 @@ function SceneController({
   useFrame((frame) => {
     const s = state.current;
     const now = performance.now();
-    // Time since the last frame, for touch (capped, as after a pause). From
-    // the frame's own time, which keeps the screen's even beat: read here,
-    // performance.now() wanders with whatever ran first in the frame, and the
-    // gallery stepped unevenly with it.
+    // Time since the last frame, in whole frames of the screen (src/frame-clock.ts),
+    // from the frame's own time: read here, performance.now() wanders with
+    // whatever ran first in the frame, and the gallery stepped unevenly with it.
     const frameTime = document.timeline?.currentTime;
-    const frameAt = typeof frameTime === "number" ? frameTime : now;
-    const dt = s.lastFrameAt ? clamp(frameAt - s.lastFrameAt, 0, 50) : 16.7;
-    s.lastFrameAt = frameAt;
-    s.frameMs = Math.max(dt, 1);
+    const dt = s.clock.next(typeof frameTime === "number" ? frameTime : now);
+    s.frameMs = dt;
+    // The wheel's, drag's and keys' motion is per frame of MOTION_FRAME_MS: this frame is k of them.
+    const k = dt / MOTION_FRAME_MS;
     const frozen = isCanvasFrozen();
     // Which video previews play, from what the planes asked for last frame.
     decidePreviews(now);
     // Images that have arrived go to the GPU a few per frame (texture-manager.ts).
-    uploadTextures(gl);
+    uploadTextures(
+      gl,
+      frozen || s.touchSteering || !!s.glide || Math.abs(s.velocity.x) + Math.abs(s.velocity.y) + Math.abs(s.velocity.z) > 0.02
+    );
 
     // The cursor says what a click does: the pointing hand over an image you
     // could open, the grab hand (pan) anywhere else, grabbing while dragging.
@@ -1223,6 +1252,7 @@ function SceneController({
       s.velocity.y = 0;
       s.velocity.z = 0;
       s.scrollAccum = 0;
+      s.wheelMove = 0;
       s.touchMove = { x: 0, y: 0, z: 0 };
       s.glide = null;
 
@@ -1251,18 +1281,34 @@ function SceneController({
       }
     } else {
       const { left, right, up, down } = getKeys();
-      if (left) s.targetVel.x -= KEYBOARD_SPEED;
-      if (right) s.targetVel.x += KEYBOARD_SPEED;
-      if (down) s.targetVel.y -= KEYBOARD_SPEED;
-      if (up) s.targetVel.y += KEYBOARD_SPEED;
+      if (left) s.targetVel.x -= KEYBOARD_SPEED * k;
+      if (right) s.targetVel.x += KEYBOARD_SPEED * k;
+      if (down) s.targetVel.y -= KEYBOARD_SPEED * k;
+      if (up) s.targetVel.y += KEYBOARD_SPEED * k;
 
-      // Z velocity driven by scroll — applied to image depth offsets, NOT camera Z
-      s.targetVel.z += s.scrollAccum;
-      s.scrollAccum *= 0.8;
+      if (WHEEL_DIRECT) {
+        // On trial (WHEEL_DEPTH_PER_PX): the wheel's moves reach the gallery
+        // over a couple of frames and build up no speed of their own, so it
+        // stops when the trackpad does. Above the top speed the rest is dropped.
+        const share = 1 - Math.exp(-dt / WHEEL_SMOOTH_MS);
+        const most = (MAX_VELOCITY * k) / share;
+        s.wheelMove = clamp(s.wheelMove, -most, most);
+        const take = s.wheelMove * share;
+        s.wheelMove -= take;
+        s.velocity.z = take / k;
+        s.targetVel.z = s.velocity.z;
+      } else {
+        // Z velocity driven by scroll — applied to image depth offsets, NOT camera Z.
+        // The wheel's input reaches it over a few frames (×0.8 a frame): this
+        // frame passes on what its length takes of it.
+        const keep = 0.8 ** k;
+        s.targetVel.z += (s.scrollAccum * (1 - keep)) / 0.2;
+        s.scrollAccum *= keep;
+      }
     }
 
     const isZooming = Math.abs(s.velocity.z) > 0.05;
-    const driftLerp = isZooming ? 0.2 : 0.12;
+    const driftLerp = 1 - (isZooming ? 0.8 : 0.88) ** k;
 
     if (s.isDragging || frozen) {
       // Freeze drift during drag and while a transition holds the canvas
@@ -1275,9 +1321,13 @@ function SceneController({
     s.targetVel.y = clamp(s.targetVel.y, -MAX_VELOCITY, MAX_VELOCITY);
     s.targetVel.z = clamp(s.targetVel.z, -MAX_VELOCITY, MAX_VELOCITY);
 
-    s.velocity.x = lerp(s.velocity.x, s.targetVel.x, VELOCITY_LERP);
-    s.velocity.y = lerp(s.velocity.y, s.targetVel.y, VELOCITY_LERP);
-    s.velocity.z = lerp(s.velocity.z, s.targetVel.z, VELOCITY_LERP);
+    const velocityLerp = 1 - (1 - VELOCITY_LERP) ** k;
+    s.velocity.x = lerp(s.velocity.x, s.targetVel.x, velocityLerp);
+    s.velocity.y = lerp(s.velocity.y, s.targetVel.y, velocityLerp);
+    s.velocity.z = lerp(s.velocity.z, s.targetVel.z, velocityLerp);
+    // How far this frame moves, in velocities (the wheel's are per MOTION_FRAME_MS);
+    // touch below sets the frame's move itself.
+    let moves = k;
 
     // Touch steers directly (constants.ts): the fingers' moves reach the
     // gallery over a couple of frames (TOUCH_SMOOTH_MS, so uneven touch events
@@ -1318,15 +1368,17 @@ function SceneController({
       s.targetVel.y = 0;
       s.targetVel.z = 0;
       s.scrollAccum = 0;
+      moves = 1;
     }
 
-    s.basePos.x += s.velocity.x;
-    s.basePos.y += s.velocity.y;
+    s.basePos.x += s.velocity.x * moves;
+    s.basePos.y += s.velocity.y * moves;
     // s.basePos.z intentionally not updated — camera Z is fixed at INITIAL_CAMERA_Z
 
-    s.targetVel.x *= VELOCITY_DECAY;
-    s.targetVel.y *= VELOCITY_DECAY;
-    s.targetVel.z *= VELOCITY_DECAY;
+    const decay = VELOCITY_DECAY ** k;
+    s.targetVel.x *= decay;
+    s.targetVel.y *= decay;
+    s.targetVel.z *= decay;
 
     // Camera moves only in XY; Z is fixed so all images stay in the same depth reference frame
     camera.position.set(s.basePos.x + s.drift.x, s.basePos.y + s.drift.y, INITIAL_CAMERA_Z);
@@ -1335,7 +1387,8 @@ function SceneController({
     const cy = Math.floor(s.basePos.y / CHUNK_SIZE);
     const cz = Math.floor(INITIAL_CAMERA_Z / CHUNK_SIZE);
 
-    const newCumScroll = cameraGridRef.current.cumulativeScroll + s.velocity.z;
+    const depthStep = s.velocity.z * moves;
+    const newCumScroll = cameraGridRef.current.cumulativeScroll + depthStep;
     cameraGridRef.current = {
       cx,
       cy,
@@ -1345,7 +1398,7 @@ function SceneController({
       camY: s.basePos.y,
       // Read every frame, so turning a phone or resizing the window switches the split at once.
       portrait: frame.size.height > frame.size.width,
-      scrollDelta: s.velocity.z,
+      scrollDelta: depthStep,
       cumulativeScroll: newCumScroll,
     };
 
@@ -1514,6 +1567,9 @@ export function InfiniteCanvasScene({
   // The planes step per frame, not per second, so they pick up where they were.
   const [paused, setPaused] = React.useState(false);
   React.useEffect(() => onCanvasPaused(setPaused), []);
+  // And while another page covers the gallery (view-shrink.ts).
+  const [covered, setCovered] = React.useState(false);
+  React.useEffect(() => onGalleryCovered(setCovered), []);
 
   if (!media.length) return null;
 
@@ -1523,9 +1579,14 @@ export function InfiniteCanvasScene({
         <Canvas
           camera={{ position: cameraPos, fov: cameraFov, near: cameraNear, far: cameraFar }}
           dpr={dpr}
-          frameloop={paused ? "never" : "always"}
+          frameloop={paused || covered ? "never" : "always"}
           flat
-          gl={{ antialias: false, powerPreference: "high-performance" }}
+          // Smoothed edges on a computer (20 Dec; off since the template):
+          // without them an image's edge, moving less than a pixel a frame as a
+          // scroll settles, jumped a whole pixel every few frames, a shimmer on
+          // the slow tail. No dropped frames added at 120Hz. Phones' pixels are
+          // too small to show it, and their GPUs have less to spare.
+          gl={{ antialias: !isTouchDevice, powerPreference: "high-performance" }}
           className={styles.canvas}
         >
           <color attach="background" args={[backgroundColor]} />

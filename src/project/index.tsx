@@ -1,3 +1,6 @@
+import { gsap } from "gsap";
+import { CustomEase } from "gsap/CustomEase";
+import { InertiaPlugin } from "gsap/InertiaPlugin";
 import * as React from "react";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 import {
@@ -12,11 +15,52 @@ import {
 } from "./transition-origin";
 import styles from "./style.module.css";
 import { useStripVideos } from "./videos";
+import { frameClock } from "~/src/frame-clock";
 import { getSettings } from "~/src/settings/store";
 import { MEDIA } from "~/src/work/data";
 
 // What the site shows, loaded before the app (src/work/data).
 const ALL_MEDIA: MediaItem[] = MEDIA;
+
+// GSAP TRIAL (the owner, 20 Dec: "a version where we use GSAP and a version
+// that we have right now, and see which one feels better"). The page's own
+// motion runs on GSAP here: the rise, the zoom, all of the strip, the scroll
+// and the fling. The plane's flight in and out is the canvas's (scene.tsx),
+// already timed by the clock on GSAP's expo.out curve, and stays as it is.
+gsap.registerPlugin(CustomEase, InertiaPlugin);
+// No 3D transforms: GSAP's default hands a moving element to the compositor
+// as its own layer, the flicker the zoom had on PR-01 (src/project/CLAUDE.md).
+gsap.config({ force3D: false });
+// GSAP runs on the site's frame clock (src/frame-clock.ts), not its own: it
+// times itself by Date.now(), whole milliseconds, so at 120Hz its frames
+// alternate 8 and 9ms, on top of the ±1ms the frame's own time wanders. The
+// clock caps a stall at 50ms, so after one (React's render as the zoom
+// starts, a big decode) it carries on instead of leaping ahead.
+gsap.ticker.remove(gsap.updateRoot);
+{
+  const clock = frameClock();
+  let seconds = 0;
+  const drive = (now: number) => {
+    seconds += clock.next(now) / 1000;
+    gsap.updateRoot(seconds);
+    requestAnimationFrame(drive);
+  };
+  requestAnimationFrame(drive);
+}
+// The page's own curves, exactly: every row move's, the rise's, and CSS's "ease".
+CustomEase.create("row", "0.42,0,0.58,1");
+CustomEase.create("entry", "0.22,1,0.36,1");
+CustomEase.create("css", "0.25,0.1,0.25,1");
+/** Wheel, trackpad and arrow keys: each input retargets one tween to the new
+ *  place, as GSAP's quickTo does, so it eases out over this long (the old
+ *  glide covered 10% of the way per 60fps frame and never quite arrived). */
+const GLIDE_S = 0.8;
+const GLIDE_EASE = "power3.out";
+/** A drag let go while moving carries on with GSAP's Inertia, which slows it
+ *  on a power3.out curve over speed ÷ resistance seconds, within these. */
+const FLING_RESISTANCE = 1000;
+const FLING_MIN_S = 0.35;
+const FLING_MAX_S = 1.6;
 
 const MARGIN = 32;
 const GAP = 4;
@@ -27,7 +71,6 @@ const MAX_ROW_HEIGHT_FRAC = 0.5;
  *  across it (its height; a column's width) and becomes a strip you scroll through. */
 const STRIP_HEIGHT_FRAC = 1;
 const FLIGHT_MS = 1000;
-const ENTRY_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** Supporting images rise this far into their slots after the hero lands. */
 const RISE_PX = 32;
 const RISE_MS = 700;
@@ -50,12 +93,9 @@ const SWAP_TIMEOUT_MS = 1200;
 const CANVAS_RETURN_MS = 300;
 /**
  * Scrolling is free and continuous. Wheel and trackpad (either axis), drags and
- * arrow keys move a target, and the strip eases toward it every frame: a mouse
+ * arrow keys move a target, and the strip eases toward it (GLIDE_S): a mouse
  * wheel's steps become a glide, a trackpad keeps its own momentum.
  */
-const SCROLL_EASE = 0.1; // share of the remaining distance covered per 60fps frame
-/** A drag let go while moving carries on for about this long at that speed. */
-const FLING_MS = 250;
 /** A drag held still this long before letting go doesn't fling. */
 const FLING_STALE_MS = 80;
 /** Within this of either end, the strip counts as at that end. */
@@ -110,25 +150,6 @@ type Phase = "arrive" | "strip" | "leaving";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** CSS's cubic-bezier() as a function of progress, for motion run from script. */
-const cubicBezier = (x1: number, y1: number, x2: number, y2: number) => {
-  const at = (t: number, p1: number, p2: number) => ((1 - 3 * p2 + 3 * p1) * t * t + (3 * p2 - 6 * p1) * t + 3 * p1) * t;
-  const slope = (t: number, p1: number, p2: number) => 3 * (1 - 3 * p2 + 3 * p1) * t * t + 2 * (3 * p2 - 6 * p1) * t + 3 * p1;
-  return (x: number) => {
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
-    let t = x;
-    for (let i = 0; i < 8; i++) {
-      const d = at(t, x1, x2) - x;
-      if (Math.abs(d) < 1e-6) break;
-      t -= d / slope(t, x1, x2);
-    }
-    return at(t, y1, y2);
-  };
-};
-/** cubic-bezier(0.42, 0, 0.58, 1), the curve every row move has used. */
-const zoomEase = cubicBezier(0.42, 0, 0.58, 1);
-
 export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }) {
   // Capture once on mount — clears the module-level store
   const transitionRef = React.useRef(consumePendingTransition());
@@ -177,15 +198,15 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     timersRef.current.push(window.setTimeout(fn, ms));
   };
   const rafRef = React.useRef(0);
-  const scrollRef = React.useRef({ pos: 0, target: 0, raf: 0, last: 0 });
+  // GSAP moves `pos` (a glide or a fling); `target` is where wheel and keys add to.
+  const scrollRef = React.useRef({ pos: 0, target: 0, flinging: false });
   const dragRef = React.useRef<{ id: number; x: number; from: number; lastX: number; lastT: number; v: number } | null>(null);
   React.useEffect(
     () => () => {
       for (const t of timersRef.current) clearTimeout(t);
       timersRef.current = [];
       cancelAnimationFrame(rafRef.current);
-      cancelAnimationFrame(scrollRef.current.raf);
-      cancelAnimationFrame(ovRef.current.raf);
+      gsap.killTweensOf([scrollRef.current, ovRef.current]);
       if (holdRef.current) clearTimeout(holdRef.current.timer);
     },
     []
@@ -313,32 +334,54 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     videos.scrolled(pos, arrived);
   };
 
-  const tick = (now: number) => {
-    const s = scrollRef.current;
-    const dt = s.last ? Math.min(now - s.last, 100) : 1000 / 60;
-    s.last = now;
-    const d = s.target - s.pos;
-    if (Math.abs(d) < 0.5) {
-      applyScroll(s.target, true);
-      s.raf = 0;
-      s.last = 0;
-      return;
-    }
-    applyScroll(s.pos + d * (1 - (1 - SCROLL_EASE) ** (dt / (1000 / 60))));
-    s.raf = requestAnimationFrame(tick);
-  };
-
+  // One tween at a time moves the strip: each input replaces it with one from
+  // where the strip is to the new target (GSAP's quickTo), so it eases out
+  // from wherever it was.
   const scrollTo = (target: number) => {
     const s = scrollRef.current;
+    // Wheel or keys during a fling add to where it is, not where it was headed.
+    if (s.flinging) s.target = s.pos;
+    s.flinging = false;
     s.target = clamp(target, 0, layoutRef.current.maxScroll);
-    if (!s.raf) s.raf = requestAnimationFrame(tick);
+    gsap.to(s, {
+      pos: s.target,
+      duration: GLIDE_S,
+      ease: GLIDE_EASE,
+      overwrite: true,
+      onUpdate: () => applyScroll(s.pos),
+      onComplete: () => applyScroll(s.pos, true),
+    });
+  };
+
+  // A drag let go while moving (px per ms along the strip) carries on with Inertia.
+  const fling = (v: number) => {
+    const s = scrollRef.current;
+    if (!v) {
+      s.target = s.pos;
+      applyScroll(s.pos, true);
+      return;
+    }
+    s.flinging = true;
+    gsap.to(s, {
+      inertia: {
+        pos: { velocity: v * 1000, min: 0, max: layoutRef.current.maxScroll },
+        resistance: FLING_RESISTANCE,
+        duration: { min: FLING_MIN_S, max: FLING_MAX_S },
+      },
+      overwrite: true,
+      onUpdate: () => applyScroll(s.pos),
+      onComplete: () => {
+        s.flinging = false;
+        s.target = s.pos;
+        applyScroll(s.pos, true);
+      },
+    });
   };
 
   const stopScroll = () => {
     const s = scrollRef.current;
-    cancelAnimationFrame(s.raf);
-    s.raf = 0;
-    s.last = 0;
+    gsap.killTweensOf(s);
+    s.flinging = false;
     s.target = s.pos;
   };
 
@@ -369,7 +412,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // strip is scrolled to (the mask's part of it), S0 where it was when it
   // opened. M: the mask's start in the arrival row. anchor: where the hand was
   // along the strip, so the mask moves as far as the hand does.
-  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, raf: 0 });
+  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, moving: false });
 
   // Where a point along the strip sits in the arrival row: images shrink into
   // it, and the gaps between them stay GAP. stripAt is the way back.
@@ -424,22 +467,19 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // Runs e to `to` on the curve every row move uses, from wherever it is.
   const zoomOverview = (to: number, done?: () => void) => {
     const o = ovRef.current;
-    cancelAnimationFrame(o.raf);
-    const from = o.e;
-    const ms = OVERVIEW_MS * Math.abs(to - from);
-    let t0 = 0;
-    const frame = (now: number) => {
-      if (!t0) t0 = now;
-      const p = ms > 0 ? Math.min(1, (now - t0) / ms) : 1;
-      o.e = from + (to - from) * zoomEase(p);
-      pose(o.e, o.S);
-      if (p < 1) o.raf = requestAnimationFrame(frame);
-      else {
-        o.raf = 0;
+    o.moving = true;
+    gsap.to(o, {
+      e: to,
+      duration: (OVERVIEW_MS / 1000) * Math.abs(to - o.e),
+      ease: "row",
+      overwrite: true,
+      onUpdate: () => pose(o.e, o.S),
+      onComplete: () => {
+        o.moving = false;
+        pose(o.e, o.S);
         done?.();
-      }
-    };
-    o.raf = requestAnimationFrame(frame);
+      },
+    });
   };
 
   // Along the strip, where the hand is: one finger or the mouse, or the middle of two.
@@ -481,7 +521,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     o.M = clamp(o.M + (at - o.anchor), rowAt(0), rowAt(L.maxScroll));
     o.anchor = at;
     o.S = clamp(stripAt(o.M), 0, L.maxScroll);
-    if (!o.raf) pose(o.e, o.S);
+    if (!o.moving) pose(o.e, o.S);
     const k = imageAt(o.S);
     if (k !== currentRef.current) {
       currentRef.current = k;
@@ -525,8 +565,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     // Turned or resized while showing all of it: back to the strip where it was.
     const o = ovRef.current;
     if (o.on) {
-      cancelAnimationFrame(o.raf);
-      o.raf = 0;
+      gsap.killTweensOf(o);
+      o.moving = false;
       o.S = Math.min(o.S0, maxScroll);
       for (const [k, el] of (Array.from(rowRef.current?.children ?? []) as HTMLElement[]).entries())
         el.style.transform = `${along2d(starts[k])} scale(1)`;
@@ -566,69 +606,45 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     // effect"; they slid in from the left, the row's rise turned with it).
     // The slots are shrunk into the row, so the rise is in their own units.
     const holdBelow = (els: HTMLElement[]) => {
-      for (const el of els) {
-        el.style.transition = "none";
-        el.style.opacity = "0";
-        if (!vertical) el.style.transform = `translateY(${RISE_PX / shrink}px)`;
-      }
-      if (closeBtn) {
-        closeBtn.style.transition = "none";
-        closeBtn.style.opacity = "0";
-      }
+      gsap.set(els, vertical ? { opacity: 0 } : { opacity: 0, y: RISE_PX / shrink });
+      if (closeBtn) gsap.set(closeBtn, { opacity: 0 });
     };
     // Each rises from below into its slot, in a wave left to right (in a
     // column it fades in, top to bottom), but never before its file has
     // arrived and decoded: one still loading rose in empty and popped in after
     // (8 of 23 on a phone over 4G, 7 Nov). A late one rises as soon as it's
     // ready; one ready only once the zoom has begun fades in where it is. Each
-    // clears its own transition once it's done.
-    const riseTimers: number[] = [];
+    // hands its styles back to the stylesheet once it's done (clearProps).
+    let stopped = false;
     const riseIn = (els: HTMLElement[]) => {
       const delays = riseDelays(els.length);
       const t0 = performance.now();
       els.forEach((el, j) => {
         const go = () => {
+          if (stopped) return;
           const late = zoomStartedRef.current;
-          const wait = late ? 0 : Math.max(0, delays[j] - (performance.now() - t0));
-          el.style.transition = late
-            ? "opacity 0.3s ease"
-            : `opacity 0.45s ease ${Math.round(wait)}ms, transform ${RISE_MS}ms ${ENTRY_EASE} ${Math.round(wait)}ms`;
-          el.style.opacity = "";
-          el.style.transform = "";
-          riseTimers.push(
-            window.setTimeout(
-              () => {
-                el.style.transition = "";
-              },
-              wait + RISE_MS + 100
-            )
-          );
+          const wait = late ? 0 : Math.max(0, delays[j] - (performance.now() - t0)) / 1000;
+          if (late) {
+            gsap.to(el, { opacity: 1, y: 0, duration: 0.3, ease: "css", clearProps: "opacity,transform" });
+            return;
+          }
+          gsap.to(el, { opacity: 1, duration: 0.45, ease: "css", delay: wait });
+          gsap.to(el, { y: 0, duration: RISE_MS / 1000, ease: "entry", delay: wait, clearProps: "opacity,transform" });
         };
         const img = el as HTMLImageElement;
         if (img.complete && img.naturalWidth > 0) go();
         else img.decode().then(go, go);
       });
-      if (closeBtn) {
-        closeBtn.style.transition = "opacity 0.4s ease 0.3s";
-        closeBtn.style.opacity = "";
-        riseTimers.push(
-          window.setTimeout(() => {
-            closeBtn.style.transition = "";
-          }, 900)
-        );
-      }
+      if (closeBtn) gsap.to(closeBtn, { opacity: 1, duration: 0.4, ease: "css", delay: 0.3, clearProps: "opacity" });
     };
     // Undo every inline style a run set, so a re-run starts clean
     const restore = (els: HTMLElement[]) => {
-      for (const t of riseTimers) clearTimeout(t);
-      for (const el of els) {
-        el.style.transition = "";
-        el.style.opacity = "";
-        el.style.transform = "";
-      }
+      stopped = true;
+      gsap.killTweensOf(els);
+      gsap.set(els, { clearProps: "opacity,transform" });
       if (closeBtn) {
-        closeBtn.style.transition = "";
-        closeBtn.style.opacity = "";
+        gsap.killTweensOf(closeBtn);
+        gsap.set(closeBtn, { clearProps: "opacity" });
       }
     };
 
@@ -749,32 +765,36 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     // resized and jumped when it was redrawn at the end, and 53 full-size
     // layers is more than the GPU keeps. Run from script, the strip is redrawn
     // at its real size each frame, and the last frame is the resting one.
+    // Here GSAP tweens the zoom's progress and the slots are placed from it.
+    const z = { e: 0 };
     const zoom = () => {
       if (canceled) return;
       zoomStartedRef.current = true;
       setPhase("strip");
       const slots = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
-      // The clock starts on the zoom's first drawn frame: React's re-render and
-      // the browser readying the big images can hold that frame back 150ms, and
-      // a clock started before it leapt a quarter of the zoom in one frame
-      // (seen on a laptop and on a phone, 7 Nov).
-      let t0 = 0;
-      const frame = (now: number) => {
+      // Started on the zoom's first drawn frame: React's re-render and the
+      // browser readying the big images can hold that frame back 150ms, and a
+      // clock started before it leapt a quarter of the zoom in one frame
+      // (seen on a laptop and on a phone, 7 Nov). GSAP's lag smoothing covers
+      // a stall after that.
+      rafRef.current = requestAnimationFrame(() => {
         if (canceled) return;
-        if (!t0) t0 = now;
-        const p = Math.min(1, (now - t0) / ZOOM_MS);
-        const e = zoomEase(p);
-        const scale = shrink + (1 - shrink) * e;
-        slots.forEach((el, k) => {
-          el.style.transform = `${along2d(rowStarts[k] + (starts[k] - rowStarts[k]) * e)} scale(${scale})`;
+        gsap.to(z, {
+          e: 1,
+          duration: ZOOM_MS / 1000,
+          ease: "row",
+          onUpdate: () => {
+            const scale = shrink + (1 - shrink) * z.e;
+            slots.forEach((el, k) => {
+              el.style.transform = `${along2d(rowStarts[k] + (starts[k] - rowStarts[k]) * z.e)} scale(${scale})`;
+            });
+          },
+          onComplete: () => {
+            setSettled(true);
+            setBusy(false);
+          },
         });
-        if (p < 1) rafRef.current = requestAnimationFrame(frame);
-        else {
-          setSettled(true);
-          setBusy(false);
-        }
-      };
-      rafRef.current = requestAnimationFrame(frame);
+      });
     };
     const timer = window.setTimeout(() => {
       // Like wakawaka.world, which waits on its hero images: hold the zoom until
@@ -791,6 +811,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     return () => {
       canceled = true;
       clearTimeout(timer);
+      gsap.killTweensOf(z);
     };
   }, [arriving]);
 
@@ -836,9 +857,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     releaseTransition();
     const overlay = overlayRef.current;
     if (overlay) {
-      overlay.style.transition = "opacity 0.3s ease";
-      overlay.style.opacity = "0";
-      after(320, onClose);
+      gsap.to(overlay, { opacity: 0, duration: 0.3, ease: "css", onComplete: onClose });
     } else {
       onClose();
     }
@@ -1044,7 +1063,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       videos.click(press.k);
       return;
     }
-    scrollTo(scrollRef.current.pos + v * FLING_MS);
+    fling(v);
   };
 
   if (!images.length) return null;

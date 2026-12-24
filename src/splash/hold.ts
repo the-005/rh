@@ -32,3 +32,16 @@ export function releaseAll() {
 
 /** Whether the gallery's video previews may play. */
 export const previewsMayPlay = () => !previewsHeld;
+
+/**
+ * Another page is the view (the index, research, about, a project): the
+ * gallery's images trickle in behind it, a couple at a time, so that page's
+ * own images have the connection (20 Dec, Lighthouse: a project's link loaded
+ * its 17 images alongside the gallery's 167). Read by the gallery's downloads
+ * (src/infinite-canvas/texture-manager.ts).
+ */
+let galleryAway = false;
+export const setGalleryAway = (away: boolean) => {
+  galleryAway = away;
+};
+export const isGalleryAway = () => galleryAway;

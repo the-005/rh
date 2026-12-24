@@ -1,0 +1,23 @@
+# Cache lifetimes for the static site (20 Dec, Lighthouse). Cloudflare sent
+# every file with max-age=0, so each visit asked again for every script,
+# font and image before using it. The page itself stays max-age=0, so a
+# deploy shows at once. See docs/hosting.md.
+
+# Scripts and styles: their names change with their contents.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Images, fonts and the intro video: a day, as the Worker's /media/* files
+# (worker/site.ts), then used while asked for again in the background.
+/work/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/research/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/artworks/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/fonts/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/splash.mp4
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/favicon.*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

@@ -11,6 +11,33 @@ export const INVIS_THRESHOLD = 0.01;
 export const KEYBOARD_SPEED = 0.18;
 export const VELOCITY_LERP = 0.08;
 export const VELOCITY_DECAY = 0.96;
+/**
+ * The wheel's, the drag's and the keys' motion (the values above) is per frame
+ * of this length: a frame of the owner's 120Hz laptop, where it was tuned. Each
+ * frame moves as many of these as it lasted (SceneController), so a frame the
+ * browser drops moves the gallery twice as far instead of holding it still and
+ * losing the distance, and a 60Hz screen moves it as fast as the laptop does.
+ * Until 20 Dec it moved one step a frame, however long the frame: at 120Hz
+ * Chrome drops a frame or two a second even on an empty page, and each one was
+ * a stutter (the owner: "doesn't feel smooth anymore").
+ */
+export const MOTION_FRAME_MS = 1000 / 120;
+/**
+ * On trial (21 Dec), with `?wheel=direct`: the wheel moves the gallery through
+ * depth as the fingers move on the trackpad, and the trackpad's own glide after
+ * they lift carries it on, with no easing of the site's own on top (the owner:
+ * the easing "ends up making it feel judder"). On a trackpad the eased wheel
+ * above barely moves in a swipe's first 50ms, is fastest 250–450ms after the
+ * fingers lift, and moves on for about a second after the trackpad's glide has
+ * stopped. Depth units per pixel: the eased wheel's own (0.012 a pixel, passed
+ * on five times by ×0.8 a frame, into a speed that keeps 96% a frame), so a
+ * scroll under the top speed goes as far as it did. Above MAX_VELOCITY a frame
+ * the rest is dropped, as the eased wheel's clamp drops it.
+ */
+export const WHEEL_DEPTH_PER_PX = (0.012 * 5) / (1 - VELOCITY_DECAY);
+/** The wheel's moves reach the gallery over about this long, as touch's do (TOUCH_SMOOTH_MS):
+ *  wheel events don't arrive in step with frames. */
+export const WHEEL_SMOOTH_MS = 40;
 export const INITIAL_CAMERA_Z = 50;
 /** How far the camera leans toward the cursor (mouse parallax), in world units at a screen edge. */
 export const PARALLAX_AMOUNT = 8;
@@ -46,7 +73,9 @@ export const TOUCH_PINCH_PER_PX = 0.35;
  *  follow over a couple of frames, so it still answers at once). */
 export const TOUCH_SMOOTH_MS = 40;
 /** The fastest it goes through depth while touched, in units per millisecond:
- *  the wheel's top speed. A faster swipe still goes as far, just spread out. */
+ *  the wheel's top speed at 60 frames a second, which the phone was tuned on
+ *  (half the wheel's since it's timed by MOTION_FRAME_MS). A faster swipe still
+ *  goes as far, just spread out. */
 export const TOUCH_DEPTH_MAX = MAX_VELOCITY / (1000 / 60);
 /** How far a finger moves before its swipe counts as depth or pan. */
 export const TOUCH_AXIS_LOCK_PX = 8;
