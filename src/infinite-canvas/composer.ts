@@ -77,16 +77,22 @@ type Box = { x: number; y: number; w: number; h: number };
  */
 export const FOG_NEAR = 325;
 export const FOG_FAR = 405;
-/** How strongly an image this deep shows. */
-export function throughFog(depth: number) {
-  const f = clamp((depth - FOG_NEAR) / (FOG_FAR - FOG_NEAR), 0, 1);
-  return 1 - f * f * (3 - 2 * f);
-}
 /**
  * As the gallery comes to rest the view comes into focus: what's nearer than
  * this is all there, what's deeper is gone (scene.tsx). Nothing hangs half seen.
  */
 export const FOCUS = (FOG_NEAR + FOG_FAR) / 2;
+/**
+ * How strongly an image this deep shows, at this speed through depth (units a
+ * millisecond). The slower the gallery goes, the thinner the fog, down to none
+ * at rest: at one depth whatever the speed, a slow scroll left every image half
+ * seen for half a second and more, and now and then a whole view of them.
+ */
+export function throughFog(depth: number, pace = 1) {
+  const half = Math.min((FOG_FAR - FOG_NEAR) / 2, 6 + 130 * pace);
+  const f = clamp((depth - FOCUS + half) / (2 * half), 0, 1);
+  return 1 - f * f * (3 - 2 * f);
+}
 /** From this deep on an image is as good as gone while the gallery moves (a tenth of its strength)… */
 const LOST = 389;
 /** …at this depth it has clearly arrived (a quarter)… */

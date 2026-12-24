@@ -205,8 +205,12 @@ const nearStrength = (depth: number, rest: number, speed: number, arriving: bool
 
 /** The same for one of the composer's, which has its own two depths: from `gone` it starts to show, at `whole` it's all there. */
 const passing = (depth: number, gone: number, whole: number, rest: number, speed: number) => {
-  const t = clamp((depth - gone) / (Math.max(whole, gone + (speed * NEAR_PASS_MS) / 2) - gone), 0, 1);
-  return lerp(t * t * (3 - 2 * t), depth > (gone + whole) / 2 ? 1 : 0, rest);
+  // As the fog does, the stretch it goes in shortens as the gallery slows (composer.ts, throughFog).
+  const nearest = (gone + whole) / 2;
+  const half = Math.min((whole - gone) / 2, 4 + 70 * speed);
+  const from = nearest - half;
+  const t = clamp((depth - from) / (Math.max(2 * half, (speed * NEAR_PASS_MS) / 2)), 0, 1);
+  return lerp(t * t * (3 - 2 * t), depth > nearest ? 1 : 0, rest);
 };
 
 const getTouchDistance = (touches: Touch[]) => {
@@ -693,7 +697,7 @@ function MediaPlane({
 
     // The composer's fade in the fog, and come into focus as the gallery rests.
     const farFade = placed
-      ? Math.sqrt(lerp(throughFog(absDepth), absDepth < FOCUS ? 1 : 0, cam.rest))
+      ? Math.sqrt(lerp(throughFog(absDepth, cam.pace), absDepth < FOCUS ? 1 : 0, cam.rest))
       : absDepth <= depthFadeStart
         ? 1
         : Math.max(0, 1 - (absDepth - depthFadeStart) / Math.max(depthFadeEnd - depthFadeStart, 0.0001));
