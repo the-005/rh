@@ -46,6 +46,8 @@ export type Run = {
   clear: number;
   /** It has arrived, and is counted. */
   here: boolean;
+  /** When it came up inside the window, not over its edge or out of the fog, and over how long. */
+  rose?: { at: number; over: number };
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
 };
@@ -167,9 +169,11 @@ const APART = 24;
 const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
-/** At most this many arrive in this long; the next ones wait their turn. */
-const AT_ONCE = 3;
-const TURN_MS = 320;
+/** They arrive one after another, at least this far apart; the next one waits its turn. */
+const TURN_MS = 105;
+/** At rest this long with nothing in the middle, one comes up there, over this long. */
+const RISES_AFTER_MS = 350;
+const RISES_MS = 900;
 /** Until then one in the fog stays this faint. */
 const WAITING = 0.08;
 /** An image just beyond the screen's edge (at 1) begins to show here. */
@@ -249,8 +253,11 @@ export class Composer {
     tries: number;
     before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
   } | null = null;
-  /** When the last few arrived. */
-  private arrived: number[] = [];
+  /** When the last one arrived. */
+  private arrived = 0;
+  /** Since when the gallery has rested, by the clock `look` is given. */
+  private restsSince: number | null = null;
+  private time = 0;
   private began: number | null = null;
   private nextId = 1;
   private random: () => number;
@@ -320,10 +327,11 @@ export class Composer {
    * came back in a bundle.
    */
   look(eye: Eye, now: number, resting = false, held: Run | null = null) {
-    while (this.arrived.length && now - this.arrived[0] > TURN_MS) this.arrived.shift();
+    this.time = now;
+    this.restsSince = resting ? (this.restsSince ?? now) : null;
     // As a visit starts they're all just there.
     this.began ??= now;
-    const starting = now - this.began < TURN_MS;
+    const starting = now - this.began < 300;
     const shown: { run: Run; box: Box }[] = [];
     let here = 0;
     for (const run of this.runs) {
@@ -354,14 +362,22 @@ export class Composer {
         run.here = false;
         here--;
       }
-      // Near enough to be clearly seen, it takes its turn: not with three others, nor into a full view.
+      // Near enough to be clearly seen, it takes its turn: not with another, nor into a full view.
       if (!run.here && run.depth < ARRIVED + 3) {
         const may = clear >= 0.1 && !(resting && run.depth > FOCUS);
-        if (may && (starting || (this.arrived.length < AT_ONCE && here < this.rules.most))) {
+        if (may && (starting || (now - this.arrived >= TURN_MS && here < this.rules.most))) {
           run.here = true;
           here++;
-          this.arrived.push(now);
+          this.arrived = now;
+          // It waited, and is well inside by now: it comes up gently.
+          const inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
+          if (inside && !starting && !run.rose && run.depth < SOLID && run.depth > run.whole * 1.15) run.rose = { at: now, over: 380 };
         } else clear = Math.min(clear, run.depth > SOLID ? WAITING / throughFog(run.depth) : 0);
+      }
+      if (run.rose) {
+        const t = (now - run.rose.at) / run.rose.over;
+        if (t < 1) clear *= t * t * (3 - 2 * t);
+        else run.rose = undefined;
       }
       run.clear = clear;
       if (clear > 0.1) run.seen = true;
@@ -536,6 +552,7 @@ export class Composer {
       while (this.ahead(scroll, eye, far)) if (over()) return;
     }
     if (!going.still || pans > 0 || Math.abs(this.scroll - this.restedAt) > 1) return;
+    if (this.restsSince !== null && this.time - this.restsSince > RISES_AFTER_MS && this.rise(eye)) return;
     // At rest, something to each side, a side at a time.
     this.side = (this.side + 1) % SIDES.length;
     this.beside(SIDES[this.side], eye);
@@ -565,6 +582,29 @@ export class Composer {
       }, true);
       if (!added) return;
     }
+  }
+
+  /** The view came to rest with nothing in its middle, as it can after a pan: one comes up there, out of the fog. */
+  private rise(eye: Eye): boolean {
+    const way = { scroll: 1 } as const;
+    const view = this.sample(way, 0, eye);
+    if (view.middle || view.n >= this.rules.most) return false;
+    const { sizes } = this.rules;
+    const added = this.best(
+      way,
+      0,
+      eye,
+      80,
+      () => {
+        const picture = this.pickFor(undefined);
+        if (picture < 0) return null;
+        const spot = { x: this.between(-0.3, 0.3), y: this.between(-0.3, 0.3), h: this.between(sizes.small.to, sizes.medium.to) };
+        return this.standing(way, 0, eye, spot, this.between(SOLID - 60, SOLID), picture, true);
+      },
+      true
+    );
+    if (added) this.runs[this.runs.length - 1].rose = { at: this.time, over: RISES_MS };
+    return added;
   }
 
   private dropSpares() {
@@ -708,8 +748,9 @@ export class Composer {
     const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, spare: false };
     const top = Math.max(rules.sizes[size].top, Math.min(rules.sizes.large.top, spot.h * 1.3));
     const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * Math.min(1, rules.widest * 1.15)));
-    run.gone = nearest * 0.84;
-    run.whole = nearest * 1.16;
+    const over = size === "large" ? 0.08 : 0.16;
+    run.gone = nearest * (1 - over);
+    run.whole = nearest * (1 + over);
     if (depth < run.whole) return null;
     run.x = eye.x + spot.x * depth * eye.halfX;
     run.y = eye.y + spot.y * depth * eye.halfY;
@@ -938,8 +979,9 @@ export class Composer {
     const limit = (top: number) => {
       // At rest it's there or it isn't, halfway between the two (scene.tsx, nearStrength).
       const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * rules.widest));
-      run.gone = nearest * 0.84;
-      run.whole = nearest * 1.16;
+      const over = size === "large" ? 0.08 : 0.16;
+      run.gone = nearest * (1 - over);
+      run.whole = nearest * (1 + over);
     };
     limit(kind.top);
 
@@ -1102,12 +1144,24 @@ export class Composer {
    */
   private panned(eye: Eye) {
     this.group = null;
-    const kept = this.runs.filter((run) => run.seen || run.spare || (run.depth > run.whole && run.depth < SOLID && !this.shows(run, run.depth, eye)));
-    for (const run of kept) {
-      if (run.seen || run.spare) continue;
-      run.spare = true;
-      this.spares++;
+    const kept: Run[] = [];
+    const lined: Run[] = [];
+    for (const run of this.runs) {
+      if (!run.seen && !run.spare && run.depth > run.whole && run.depth < SOLID && !this.shows(run, run.depth, eye)) {
+        run.spare = true;
+        this.spares++;
+      }
+      (run.seen || run.spare ? kept : lined).push(run);
     }
+    // Those lined up to arrive next stay where they still fit: without them the view ran thin after a pan.
+    const { near } = this;
+    this.near = kept.filter((run) => run.depth > -LOST && run.depth < 2 * LOST);
+    for (const run of lined) {
+      if (Math.abs(run.depth) > LOST + AHEAD || this.enters(run, eye) > ARRIVED || this.crowds(run, eye) || !this.clear(run, eye)) continue;
+      this.near.push(run);
+      kept.push(run);
+    }
+    this.near = near;
     if (kept.length === this.runs.length) return;
     this.runs = kept;
     this.version++;

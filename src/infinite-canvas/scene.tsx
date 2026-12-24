@@ -103,6 +103,8 @@ const reachOf = (fov: number, size: { width: number; height: number }) =>
 const inReach = (dx: number, dy: number, reach: { x: number; y: number }) =>
   AS_BEFORE ? Math.max(Math.abs(dx), Math.abs(dy)) <= RENDER_DISTANCE : Math.abs(dx) <= reach.x && Math.abs(dy) <= reach.y;
 
+/** An image another one slides over is gone over about this long. */
+const MAKES_WAY_MS = 30;
 /** On a screen this many pixels tall the 1000px copy (a phone's 512px) is too small for an image standing large. */
 const LARGE_FROM_PX = 1500;
 /** The composer's images are put in place, and taken away, at most this often. */
@@ -203,7 +205,7 @@ const nearStrength = (depth: number, rest: number, speed: number, arriving: bool
 
 /** The same for one of the composer's, which has its own two depths: from `gone` it starts to show, at `whole` it's all there. */
 const passing = (depth: number, gone: number, whole: number, rest: number, speed: number) => {
-  const t = clamp((depth - gone) / (Math.max(whole, gone + speed * NEAR_PASS_MS) - gone), 0, 1);
+  const t = clamp((depth - gone) / (Math.max(whole, gone + (speed * NEAR_PASS_MS) / 2) - gone), 0, 1);
   return lerp(t * t * (3 - 2 * t), depth > (gone + whole) / 2 ? 1 : 0, rest);
 };
 
@@ -385,9 +387,23 @@ function MediaPlane({
   // on this plane until the plane's next depth cycle.
   const [override, setOverride] = React.useState(() => getMediaOverride(regKey, initialCycle));
   const media = override ?? mediaPool[picture];
-  // Standing large it takes a larger copy, where the screen has the pixels for it.
-  // (Not a closed project's image: the way home waits for it.)
-  const drawn = !override && placed?.size === "large" && screenPixels > LARGE_FROM_PX ? largeOf(media) : media;
+  // Standing large it takes a larger copy, where the screen has the pixels for
+  // it, as soon as that's there; until then the usual one. (It waited for it at
+  // first, and came up late and pale.)
+  const sharpRef = React.useRef<THREE.Texture | null>(null);
+  const sharper = !override && placed?.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
+  React.useEffect(() => {
+    if (!sharper) return;
+    const large = largeOf(sharper);
+    const letGo = holdTexture(large);
+    getTexture(large, (tex) => {
+      sharpRef.current = tex;
+    });
+    return () => {
+      sharpRef.current = null;
+      letGo();
+    };
+  }, [sharper]);
 
   // Lent to the spacing (spacing.ts), which moves it in depth while nobody can see it.
   React.useEffect(() => {
@@ -534,7 +550,7 @@ function MediaPlane({
     // the fog, within the view), or carrying a closing project's image: its
     // download goes next (texture-manager.ts). Then those beside the window,
     // a pan away; the rest wait their turn.
-    if (state.readyFor !== drawn) {
+    if (state.readyFor !== media) {
       const cam = cameraGridRef.current;
       const camera = _state.camera as THREE.PerspectiveCamera;
       const z = depthNow();
@@ -544,13 +560,15 @@ function MediaPlane({
         z < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY);
       const onScreen =
         near && Math.abs(state.cycleX - cam.camX) < reach * camera.aspect && Math.abs(state.cycleY - cam.camY) < reach;
-      if (wanted || onScreen) wantNow(drawn);
-      else if (near && !AS_BEFORE) wantSoon(drawn);
+      if (wanted || onScreen) wantNow(media);
+      else if (near && !AS_BEFORE) wantSoon(media);
     }
+    if (sharper && !sharpRef.current && state.readyFor === media) wantSoon(largeOf(sharper));
+    if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media) material.map = sharpRef.current;
     if (!material || !mesh) return;
     // Tell a waiting project page the swap is on screen: this plane's texture is
     // the override's, loaded and bound.
-    if (wanted && media === wanted && state.readyFor === drawn && texture && material.map === texture) {
+    if (wanted && media === wanted && state.readyFor === wanted && texture && material.map === texture) {
       takeSwapWaiter(regKey, wanted)?.();
     }
 
@@ -712,6 +730,8 @@ function MediaPlane({
       const fromCamera = target > state.opacity && absDepth < (placed ? 1.6 * placed.whole : 2 * ARRIVE_FULL) && !hovered;
       const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
+      // Making way for one that slides over it, it goes at once.
+      if (placed && placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge.
       if ((!hovered || HOVER_FADES || placed) && absDepth < (placed ? placed.whole : depthFadeNear))
@@ -790,16 +810,15 @@ function MediaPlane({
     }
 
     let atOnce = true;
-    const tex = getTexture(drawn, () => {
+    const tex = getTexture(media, () => {
       state.ready = true;
-      state.readyFor = drawn;
+      state.readyFor = media;
       state.since = atOnce ? Number.POSITIVE_INFINITY : 0;
       setIsReady(true);
     });
     atOnce = false;
     setTexture(tex);
-    return holdTexture(drawn);
-  }, [drawn]);
+  }, [media]);
 
   React.useEffect(() => {
     const material = materialRef.current;
