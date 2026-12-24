@@ -1809,7 +1809,7 @@ function SceneController({
       composer.setRules(halfY > eye.halfX ? PHONE : LAPTOP);
       composer.move(depthStep, eye);
       if (!frozen) {
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y });
+        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now);
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
         composer.compose(eye, {
           scroll: cameraGridRef.current.down ? 1 : -1,

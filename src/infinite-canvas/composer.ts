@@ -42,8 +42,10 @@ export type Run = {
   /** Somebody has seen it: it stays for good. */
   seen: boolean;
   size: Size;
-  /** 1 while nothing lies over it; as a nearer one slides over it, it steps back to 0 (makeWay). */
+  /** 1 while nothing lies over it; as a nearer one slides over it, or while others are just arriving, it steps back (look). */
   clear: number;
+  /** It has arrived, and is counted. */
+  here: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
 };
@@ -163,6 +165,9 @@ const APART = 24;
 const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
+/** At most this many arrive in this long; the next ones wait their turn. */
+const AT_ONCE = 3;
+const TURN_MS = 270;
 /** Panned further than this, what lies ahead is composed anew. */
 const PANNED = 14;
 /** To each side it composes this far. */
@@ -185,6 +190,12 @@ const REMEMBERS = 16;
 /** Pictures shown in the last so many images don't come again. */
 const PICTURES_APART = 60;
 const MOST_RUNS = 4000;
+
+/** Where along the scroll several images come together, which arrangement it is, and which way round. */
+type Gathering = { at: number; pick: number; flipX: number; flipY: number };
+
+/** One image of it, still without its picture. */
+type Member = Spot & { depth: number; among?: number[] };
 
 type Sample = {
   /** How far along the way. */
@@ -218,7 +229,23 @@ export class Composer {
   private side = 0;
   private kind: "site" | "b" | "c";
   /** The points where a scene or a family comes together, and which one it is (scenes.ts). */
-  private points = new Map<number, { at: number; pick: number; flipX: number; flipY: number }>();
+  private points = new Map<number, Gathering>();
+  private last: number[] = [];
+  /** The scene or family being put together, an image at a time (build). */
+  private group: {
+    scroll: 1 | -1;
+    /** Where it comes together, in units of scroll that way. */
+    at: number;
+    point: Gathering;
+    members: Member[] | null;
+    next: number;
+    placed: number;
+    tries: number;
+    before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
+  } | null = null;
+  /** When the last few arrived. */
+  private arrived: number[] = [];
+  private began: number | null = null;
   private nextId = 1;
   private random: () => number;
   /** Composed up to here, going down and going up, in units of scroll. */
@@ -227,7 +254,7 @@ export class Composer {
   private memory: { x: number; y: number; h: number; side: number; size: Size }[] = [];
   private shown: number[] = [];
   private thirds = [0, 0, 0];
-  private plan = new Map<number, { from: number; to: number; images: number }>();
+  private plan = new Map<number, { from: number; to: number; images: number; heart: Gathering | null }>();
 
   private shapes: Shape[];
   private rules: Rules;
@@ -278,12 +305,19 @@ export class Composer {
     for (const run of this.runs) run.depth += (tall ? run.y >= eye.y : run.x >= eye.x) ? by : -by;
   }
 
-  /** Marks what can be seen now: those stay. And where a pan slides one over another, the farther makes way. */
-  look(eye: Eye) {
+  /**
+   * Marks what can be seen now: those stay. Where a pan slides one over another,
+   * the farther makes way. And they take turns: images left at two different
+   * places can come back at one moment, and more than AT_ONCE in a quarter
+   * second is more than one can take in, so the next waits a little.
+   */
+  look(eye: Eye, now: number) {
+    while (this.arrived.length && now - this.arrived[0] > TURN_MS) this.arrived.shift();
     const shown: { run: Run; box: Box }[] = [];
     for (const run of this.runs) {
       if (!this.shows(run, run.depth, eye)) {
         run.clear = 1;
+        run.here = false;
         continue;
       }
       shown.push({ run, box: this.box(run, run.depth, eye.x, eye.y, eye) });
@@ -300,8 +334,17 @@ export class Composer {
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
+      if (clear < 0.1) run.here = false;
+      else if (!run.here && run.depth < ARRIVED + 3) {
+        // As a visit starts they're all just there.
+        this.began ??= now;
+        if (this.arrived.length < AT_ONCE || now - this.began < TURN_MS) {
+          run.here = true;
+          this.arrived.push(now);
+        } else clear = Math.min(clear, 0.2 / Math.max(0.2, throughFog(run.depth)), run.depth > SOLID ? 1 : 0);
+      }
       run.clear = clear;
-      if (clear > 0.5) run.seen = true;
+      if (clear > 0.1) run.seen = true;
     }
   }
 
@@ -335,7 +378,7 @@ export class Composer {
   }
 
   /** The nth point along the scroll where several images come together. */
-  private point(n: number): { at: number; pick: number; flipX: number; flipY: number } {
+  private point(n: number): Gathering {
     const known = this.points.get(n);
     if (known) return known;
     const near = n > 0 ? this.point(n - 1) : n < 0 ? this.point(n + 1) : null;
@@ -348,6 +391,18 @@ export class Composer {
     const point = { at: near ? near.at + (n > 0 ? gap : -gap) : this.between(-40, 60), pick, flipX: flip(), flipY: flip() };
     this.points.set(n, point);
     return point;
+  }
+
+  /** At the heart of a stretch, a scene of about as many images as it holds (scenes.ts); not one of the last few. */
+  private heart(at: number, images: number): Gathering | null {
+    if (this.kind !== "site") return null;
+    const fit = this.scenes().flatMap((spots, i) => (Math.abs(spots.length - images) <= 1.3 && !this.last.includes(i) ? [i] : []));
+    if (!fit.length) return null;
+    const pick = fit[Math.floor(this.random() * fit.length)];
+    this.last.push(pick);
+    if (this.last.length > 3) this.last.shift();
+    const flip = () => (this.random() < 0.5 ? -1 : 1);
+    return { at, pick, flipX: flip(), flipY: flip() };
   }
 
   private scenes() {
@@ -364,7 +419,7 @@ export class Composer {
     return part.images;
   }
 
-  private stretch(n: number): { from: number; to: number; images: number } {
+  private stretch(n: number): { from: number; to: number; images: number; heart: Gathering | null } {
     const known = this.plan.get(n);
     if (known) return known;
     const stretches = this.kind === "site" ? this.rules.stretches : this.rules.between;
@@ -380,7 +435,7 @@ export class Composer {
     }
     const length = this.between(kind.from, kind.to);
     const from = !next ? -length * this.random() : n > 0 ? next.to : next.from - length;
-    const part = { from, to: from + length, images: kind.images };
+    const part = { from, to: from + length, images: kind.images, heart: this.heart(from + length / 2, kind.images) };
     this.plan.set(n, part);
     return part;
   }
@@ -507,6 +562,7 @@ export class Composer {
     this.done.down = this.scroll;
     this.near = this.runs;
     while (this.done.down < this.scroll + back + AHEAD) {
+      while (this.group) this.build(eye);
       this.step(1, this.done.down - this.scroll, eye);
       this.done.down += STEP;
     }
@@ -519,6 +575,11 @@ export class Composer {
     const key = scroll > 0 ? "down" : "up";
     const here = scroll * this.scroll;
     if (this.done[key] < here) this.done[key] = here;
+    // What's being put together comes first, whichever way it lies.
+    if (this.group) {
+      this.build(eye);
+      return true;
+    }
     const at = this.done[key] - here;
     if (at > far) return false;
     this.step(scroll, at, eye);
@@ -528,12 +589,14 @@ export class Composer {
 
   private step(scroll: 1 | -1, at: number, eye: Eye) {
     const way = { scroll } as const;
-    if (this.kind !== "site") this.gatherings(way, at, eye);
+    this.gatherings(way, at, eye);
     const first = this.sample(way, at + LOST - FOCUS + STEP, eye);
     const n = first.n;
     const short = first.want - n;
-    // Fewer than it should hold, or nothing in the middle soon: one more.
-    if (short > 0.5 || (!first.middle && first.moving < this.rules.most)) this.add(way, at, eye, !first.middle);
+    // Nothing in the middle soon, now or a little later: one that holds it. Or fewer than it should hold: one more.
+    const bare = !first.middle || !this.sample(way, first.at + 2 * STEP, eye).middle;
+    if (bare && first.moving < this.rules.most && this.add(way, at, eye, true)) return;
+    if (short > 0.5) this.add(way, at, eye, false);
   }
 
   /** Where a scene or a family comes together a little further on, its images are placed first. */
@@ -541,28 +604,76 @@ export class Composer {
     const soon = at + GATHERS;
     const here = this.place(this.scroll, eye.x, eye.y);
     const from = here + way.scroll * soon;
+    const near: (Gathering | null)[] = [];
     let n = 0;
-    const step = from >= this.point(0).at ? 1 : -1;
-    while (step > 0 ? this.point(n + 1).at <= from + STEP : this.point(n).at > from + STEP) n += step;
-    for (const k of [n - 1, n, n + 1]) {
-      const point = this.point(k);
+    if (this.kind === "site") {
+      while (from >= this.stretch(n).to) n++;
+      while (from < this.stretch(n).from) n--;
+      for (const k of [n - 1, n, n + 1]) near.push(this.stretch(k).heart);
+    } else {
+      const step = from >= this.point(0).at ? 1 : -1;
+      while (step > 0 ? this.point(n + 1).at <= from + STEP : this.point(n).at > from + STEP) n += step;
+      for (const k of [n - 1, n, n + 1]) near.push(this.point(k));
+    }
+    for (const point of near) {
+      if (!point) continue;
       const off = way.scroll * (point.at - from);
       if (off < 0 || off >= STEP) continue;
-      // Whole, or nearly, or not at all: another one is tried in its place.
-      for (let tries = 0; tries < 5; tries++) {
-        const before = { runs: [...this.runs], near: [...this.near], shown: [...this.shown], memory: [...this.memory], thirds: [...this.thirds] };
-        const [placed, of] = this.kind === "b" ? this.scene(way, soon + off, point, eye) : this.family(way, soon + off, point, eye);
-        if (placed >= Math.min(of, Math.max(2, Math.ceil(of * 0.7)))) break;
-        this.runs = before.runs;
-        this.near = before.near;
-        this.shown = before.shown;
-        this.memory = before.memory;
-        this.thirds = before.thirds;
-        point.pick = Math.floor(this.random() * (this.kind === "b" ? this.scenes().length : FAMILIES.length));
-        point.flipX = -point.flipX;
-        if (tries % 2) point.flipY = -point.flipY;
-      }
+      this.group = { scroll: way.scroll, at: way.scroll * this.scroll + soon + off, point, members: null, next: 0, placed: 0, tries: 0, before: null };
+      return;
     }
+  }
+
+  /**
+   * Places the next image of the scene or family being put together: one at a
+   * time, so a frame never waits for all of them. Whole, or nearly, or not at
+   * all: then another is tried in its place. False once it's done.
+   */
+  private build(eye: Eye): boolean {
+    const { group } = this;
+    if (!group) return false;
+    const way = { scroll: group.scroll } as const;
+    const at = group.at - group.scroll * this.scroll;
+    if (!group.members) {
+      group.members = this.kind === "c" ? this.family(group.point, eye) : this.scene(group.point, eye);
+      group.next = 0;
+      group.placed = 0;
+      group.before = { shown: [...this.shown], memory: [...this.memory], thirds: [...this.thirds], ids: this.nextId };
+    }
+    const { members, before } = group;
+    if (at > 120 && group.next < members.length) {
+      const member = members[group.next++];
+      const placed = this.best(
+        way,
+        Math.max(0, at - 320),
+        eye,
+        70,
+        () => {
+          const picture = this.pickFor(member.shape, member.among);
+          return picture < 0 ? null : this.standing(way, at, eye, member, member.depth + this.between(-14, 14), picture);
+        },
+        true
+      );
+      if (placed) group.placed++;
+      return true;
+    }
+    const of = members.length;
+    if (at <= 120 || group.placed >= Math.min(of, Math.max(2, Math.ceil(of * 0.7))) || ++group.tries > 4 || !before) {
+      this.group = null;
+      return false;
+    }
+    // Not enough of it fitted: what did goes again (nobody has seen it), and it's turned round, or another is tried.
+    const old = (run: Run) => run.id < before.ids || run.seen;
+    this.runs = this.runs.filter(old);
+    this.near = this.near.filter(old);
+    this.shown = before.shown;
+    this.memory = before.memory;
+    this.thirds = before.thirds;
+    if (this.kind !== "site") group.point.pick = Math.floor(this.random() * (this.kind === "b" ? this.scenes().length : FAMILIES.length));
+    group.point.flipX = -group.point.flipX;
+    if (group.tries % 2) group.point.flipY = -group.point.flipY;
+    group.members = null;
+    return true;
   }
 
   /** An image that stands at this place on the screen, this deep, once the view has gone this far. */
@@ -573,7 +684,7 @@ export class Composer {
     const width = height * aspect;
     if (width > rules.widest * 2 * depth * eye.halfX) return null;
     const size: Size = spot.h > rules.large * 0.9 ? "large" : spot.h > rules.anchor ? "medium" : "small";
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, spare: false };
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, spare: false };
     const top = Math.max(rules.sizes[size].top, Math.min(rules.sizes.large.top, spot.h * 1.3));
     const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * Math.min(1, rules.widest * 1.15)));
     run.gone = nearest * 0.84;
@@ -619,7 +730,7 @@ export class Composer {
     return depths;
   }
 
-  private scene(way: { scroll: 1 | -1 }, at: number, point: { pick: number; flipX: number; flipY: number }, eye: Eye): [placed: number, of: number] {
+  private scene(point: Gathering, eye: Eye): Member[] {
     const spots = this.scenes()
       [point.pick].map((spot) => ({
         ...spot,
@@ -628,24 +739,16 @@ export class Composer {
       }))
       .sort((a, b) => b.h - a.h);
     const depths = this.depths(spots, eye, 175, 225);
-    let n = 0;
-    spots.forEach((spot, i) => {
-      const placed = this.best(way, Math.max(0, at - 320), eye, 110, () => {
-        const picture = this.pickFor(spot.shape);
-        return picture < 0 ? null : this.standing(way, at, eye, spot, (depths.get(i) ?? 200) + this.between(-16, 16), picture);
-      }, true);
-      if (placed) n++;
-    });
-    return [n, spots.length];
+    return spots.map((spot, i) => ({ ...spot, depth: depths.get(i) ?? 200 }));
   }
 
-  private family(way: { scroll: 1 | -1 }, at: number, point: { pick: number; flipX: number; flipY: number }, eye: Eye): [placed: number, of: number] {
+  private family(point: Gathering, eye: Eye): Member[] {
     const spots = FAMILIES[point.pick];
     // A project with enough pictures not seen lately.
-    let members: number[] = [];
-    for (let i = 0; i < 12 && members.length < spots.length + 2; i++) {
+    let among: number[] = [];
+    for (let i = 0; i < 12 && among.length < spots.length + 2; i++) {
       const project = this.shapes[Math.floor(this.random() * this.shapes.length)].project;
-      members = this.shapes.flatMap((shape, k) => (shape.project === project && !this.shown.includes(k) ? [k] : []));
+      among = this.shapes.flatMap((shape, k) => (shape.project === project && !this.shown.includes(k) ? [k] : []));
     }
     const tall = eye.halfY > eye.halfX;
     const h = tall ? this.between(0.2, 0.26) : this.between(0.28, 0.4);
@@ -655,17 +758,18 @@ export class Composer {
       y: point.flipY * (tall ? this.between(0.4, 0.5) : this.between(0, 0.2)),
     };
     const ratio = eye.halfY / eye.halfX;
-    const places = spots.map((spot) => ({ x: middle.x + point.flipX * spot.x * h * 2 * ratio, y: middle.y + point.flipY * spot.y * h * 2, h: spot.h * h }));
+    const places = spots.map((spot) => ({
+      x: middle.x + point.flipX * spot.x * h * 2 * ratio,
+      y: middle.y + point.flipY * spot.y * h * 2,
+      h: spot.h * h,
+    }));
     const depths = this.depths(places, eye, 180, 215);
-    let n = 0;
-    places.forEach((place, i) => {
-      const placed = this.best(way, Math.max(0, at - 320), eye, 110, () => {
-        const picture = this.pickFor(i && spots.length !== 2 ? undefined : "tall", members);
-        return picture < 0 ? null : this.standing(way, at, eye, place, (depths.get(i) ?? 200) + this.between(-12, 12), picture);
-      }, true);
-      if (placed) n++;
-    });
-    return [n, spots.length];
+    return places.map((place, i) => ({
+      ...place,
+      depth: depths.get(i) ?? 200,
+      shape: i && spots.length !== 2 ? undefined : ("tall" as const),
+      among,
+    }));
   }
 
   /** Something to come upon to that side. */
@@ -706,7 +810,7 @@ export class Composer {
     // Beside the view it's a spare: it only has to do along the pan, and goes if the gallery scrolls instead.
     const spare = !scrolls;
     const samples: Sample[] = [];
-    const until = scrolls ? 400 + (this.kind === "site" ? 0 : 240) : 220;
+    const until = scrolls ? (group ? 640 : 400) : 220;
     for (let u = from; u < from + until; u += LOOK) samples.push(this.sample(way, u, eye));
     const arrivals: number[] = [];
     const exits: number[] = [];
@@ -803,7 +907,7 @@ export class Composer {
     const { aspect } = this.shapes[picture];
     const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
     const width = height * aspect;
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, spare: false };
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, spare: false };
     const limit = (top: number) => {
       // At rest it's there or it isn't, halfway between the two (scene.tsx, nearStrength).
       const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * rules.widest));
@@ -897,7 +1001,7 @@ export class Composer {
       const beyond = n - sample.want;
       cost += beyond > 0.6 ? ((beyond - 0.2) ** 2 * 7) / sample.want : -0.25;
       cost += near;
-      if (inMiddle(box)) cost -= sample.middle ? 0 : 1.6;
+      if (inMiddle(box)) cost -= sample.middle ? 0 : 2.6;
       const big = Math.max(sample.tallest, box.h);
       if (box.h > rules.large) {
         bigFor++;
@@ -913,7 +1017,7 @@ export class Composer {
       cost += 0.3 * (3 * sample.thirds[here] - sample.n) * (sample.n > 1 ? 1 : 0.5);
       // Something big and something small together.
       const small = Math.min(sample.smallest, box.h);
-      if (big >= 2.1 * small) cost -= 0.35;
+      if (big >= 2.1 * small) cost -= 0.55;
     }
     if (arriving && stays < 4) return Number.POSITIVE_INFINITY;
     if (!stays) return 0;
@@ -967,6 +1071,7 @@ export class Composer {
    * view stays, to be come upon.
    */
   private panned(eye: Eye) {
+    this.group = null;
     const kept = this.runs.filter((run) => run.seen || run.spare || (run.depth > run.whole && run.depth < SOLID && !this.shows(run, run.depth, eye)));
     for (const run of kept) {
       if (run.seen || run.spare) continue;
