@@ -250,6 +250,7 @@ const SCREEN_PROBE = new THREE.Vector3();
 
 function MediaPlane({
   run: placed,
+  composer,
   position,
   scale,
   mediaPool,
@@ -267,6 +268,7 @@ function MediaPlane({
 }: {
   /** The composer's image it draws (composer.ts), which has its place, depth and picture; without one it's the lattice's. */
   run?: Run;
+  composer?: Composer | null;
   position: THREE.Vector3;
   scale: THREE.Vector3;
   mediaPool: MediaItem[];
@@ -708,7 +710,9 @@ function MediaPlane({
     // One that had to wait for its picture comes up slowly.
     const late = AS_BEFORE ? 1 : Math.min(1, state.since / FADE_IN_LATE_MS);
     if (late < 1) state.since += cam.frameMs;
-    const naturalTarget = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late) * (placed ? placed.clear : 1);
+    const byDepth = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late);
+    // The composer's step back where another slides over them, and take turns as they arrive (composer.ts, turn).
+    const naturalTarget = placed && composer ? composer.turn(placed, byDepth * placed.clear) : byDepth;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -716,7 +720,7 @@ function MediaPlane({
     const hidden = isPlaneHidden(regKey);
     if (hidden) state.opacity = 0;
 
-    const hovered = hoveredImage !== null && hoveredImage === mesh;
+    const hovered = hoveredImage !== null && hoveredImage === mesh && (!placed || placed.here);
     const target =
       hidden || isDimmedPlane(regKey)
         ? 0
@@ -1988,6 +1992,7 @@ function SceneController({
         <MediaPlane
           key={run.key}
           run={run}
+          composer={composer}
           position={new THREE.Vector3(run.x, run.y, INITIAL_CAMERA_Z - run.depth)}
           scale={sizeOf(run)}
           mediaPool={media}
