@@ -174,9 +174,10 @@ const APART = 24;
 const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
-/** At most three arrive in this long, and never two within TURN_GAP_MS; the next one waits its turn. */
-const TURN_MS = 275;
-const TURN_GAP_MS = 40;
+/** At most three come to be seen in this long; the next one waits its turn. */
+const TURN_MS = 285;
+/** From its turn until it's clearly seen takes about this long: over the edge, out of the fog, and coming up gently. */
+const SEEN_AFTER_MS = { edge: 35, fog: 75, gently: 140 };
 /** At rest this long with nothing in the middle, one comes up there, over this long. */
 const RISES_AFTER_MS = 220;
 const RISES_MS = 650;
@@ -259,8 +260,8 @@ export class Composer {
     tries: number;
     before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
   } | null = null;
-  /** When the last three arrived, the latest first, and how many are here. */
-  private arrived = [0, 0, 0];
+  /** When the last few are clearly seen, or will be, in order, and how many are here. */
+  private seenAt: number[] = [];
   private here = 0;
   /** Since when the gallery has rested, by the clock `look` is given. */
   private restsSince: number | null = null;
@@ -389,13 +390,18 @@ export class Composer {
       if (wish <= ASKS) return wish;
       const starting = now - (this.began ?? now) < 300;
       const full = this.here >= this.rules.most;
-      if (!starting && (full || now - this.arrived[2] < TURN_MS || now - this.arrived[0] < TURN_GAP_MS)) return run.depth > SOLID ? (full ? 0.08 : ASKS) : 0;
+      // It waited, and is well inside by now: it comes up gently.
+      const gently = !starting && (run.rose !== undefined || (run.inside && run.depth < SOLID && run.depth > run.whole * 1.15));
+      const seen = now + (gently ? SEEN_AFTER_MS.gently : run.depth > SOLID ? SEEN_AFTER_MS.fog : SEEN_AFTER_MS.edge);
+      const times = [...this.seenAt.filter((time) => Math.abs(time - seen) < TURN_MS), seen].sort((a, b) => a - b);
+      const its = times.indexOf(seen);
+      const crowded = times.some((time, i) => i >= 3 && i - 3 <= its && i >= its && time - times[i - 3] < TURN_MS);
+      if (!starting && (full || crowded)) return run.depth > SOLID ? (full ? 0.08 : ASKS) : 0;
+      this.seenAt = [...this.seenAt, seen].sort((a, b) => a - b).slice(-8);
       run.here = true;
       run.seen = true;
       this.here++;
-      this.arrived = [now, this.arrived[0], this.arrived[1]];
-      // It waited, and is well inside by now: it comes up gently.
-      if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) run.rose = { at: now, over: 380 };
+      if (gently && !run.rose) run.rose = { at: now, over: 380 };
     }
     if (!run.rose) return wish;
     const t = (now - run.rose.at) / run.rose.over;
@@ -594,11 +600,14 @@ export class Composer {
     const wider = eye.halfX / was.halfX > 1.01 || eye.halfY / was.halfY > 1.01;
     for (let i = 0; wider && i < 4; i++) {
       const view = this.sample({ scroll: 1 }, 0, eye);
-      if (view.want - view.n < 0.5) return;
+      // Fewer than it should hold, or a side with nothing on it.
+      const bare = [-1, 1].filter((side) => !view.boxes.some((b) => b.box.x * side > 0.5));
+      if (view.moving >= this.rules.most || (view.want - view.n < 0.5 && !bare.length)) return;
       const added = this.best({ scroll: 1 }, 0, eye, 90, () => {
         const picture = this.pickFor(undefined);
         if (picture < 0) return null;
-        const spot = { x: this.between(-0.95, 0.95), y: this.between(-0.9, 0.9), h: this.between(this.rules.anchor * 0.6, this.rules.large) };
+        const x = bare.length ? bare[0] * this.between(0.6, 0.95) : this.between(-0.95, 0.95);
+        const spot = { x, y: this.between(-0.9, 0.9), h: this.between(this.rules.anchor * 0.6, this.rules.large) };
         // Where the old window didn't reach: there it may come up on the spot.
         const run = this.standing({ scroll: 1 }, 0, eye, spot, this.between(150, SOLID), picture, true);
         return run && this.shows(run, run.depth, old) ? null : run;
