@@ -187,8 +187,8 @@ const TURN_MS = 285;
 /** From its turn until it's clearly seen takes about this long: over the edge, out of the fog, and coming up in an empty middle (rise). */
 const SEEN_AFTER_MS = { edge: 35, fog: 75, gently: 140 };
 /** At rest this long with nothing in the middle, one comes up there, over this long. */
-const RISES_AFTER_MS = 220;
-const RISES_MS = 650;
+const RISES_AFTER_MS = 620;
+const RISES_MS = 520;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
 const ASKS = 0.18;
 /** An image just beyond the screen's edge (at 1) begins to show here. */
