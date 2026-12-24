@@ -26,6 +26,57 @@ const PHONE_TEXTURE_PX = 512;
 const PHONE =
   (window.matchMedia?.("(pointer: coarse)").matches ?? false) && Math.min(window.screen.width, window.screen.height) < 600;
 
+/** A large image on a phone (composer.ts), shown up to about 360px tall there, at 2 device pixels each. */
+const PHONE_LARGE_PX = 760;
+/** The larger copies of images standing large, by the item they're of. */
+const largeCopies = new WeakMap<MediaItem, MediaItem>();
+const LARGE = "#large";
+/**
+ * The same image, for standing large (24 Dec): on a computer its 1500px copy,
+ * on a phone more of the 1000px one. Only for those: they're twice the memory,
+ * so they're let go again some time after they've left (letGo).
+ */
+export const largeOf = (item: MediaItem): MediaItem => {
+  let large = largeCopies.get(item);
+  if (!large) {
+    large = { ...item, canvasUrl: `${PHONE ? item.canvasUrl : item.midUrl}${LARGE}` };
+    largeCopies.set(item, large);
+  }
+  return large;
+};
+/** Large copies on the GPU that no image carries any more, the oldest first; beyond this many they're freed. */
+const resting: string[] = [];
+const KEEP_LARGE = 10;
+const carried = new Map<string, number>();
+/** An image takes this one up; what it returns, called as it leaves, lets it go. */
+export const holdTexture = (item: MediaItem) => {
+  const key = item.canvasUrl;
+  if (!key.endsWith(LARGE)) return () => {};
+  carried.set(key, (carried.get(key) ?? 0) + 1);
+  const at = resting.indexOf(key);
+  if (at >= 0) resting.splice(at, 1);
+  return () => {
+    const left = (carried.get(key) ?? 1) - 1;
+    if (left > 0) {
+      carried.set(key, left);
+      return;
+    }
+    carried.delete(key);
+    resting.push(key);
+    while (resting.length > KEEP_LARGE) {
+      const old = resting.shift() as string;
+      const texture = textureCache.get(old);
+      // Still on its way in: it's freed the next time round.
+      if (texture && !isTextureLoaded(texture)) {
+        resting.push(old);
+        break;
+      }
+      textureCache.delete(old);
+      texture?.dispose();
+    }
+  };
+};
+
 type Source = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
 const textureCache = new Map<string, THREE.Texture>();
@@ -48,7 +99,7 @@ const isTextureLoaded = (tex: THREE.Texture) => tex.userData.uploaded === true;
 // The size a phone draws an image at: PHONE_TEXTURE_PX on its long side, never enlarged.
 const phoneSize = (item: MediaItem) => {
   const long = Math.max(item.width, item.height);
-  const scale = Math.min(PHONE_TEXTURE_PX, long) / long;
+  const scale = Math.min(item.canvasUrl.endsWith(LARGE) ? PHONE_LARGE_PX : PHONE_TEXTURE_PX, long) / long;
   return { width: Math.max(1, Math.round(item.width * scale)), height: Math.max(1, Math.round(item.height * scale)) };
 };
 

@@ -1,0 +1,996 @@
+/**
+ * What the gallery shows, composed as you go (24 Dec; the owner: "scattered",
+ * too many images arriving together, everything the same, repeating patterns,
+ * nothing near the centre; "it changes as you go": quiet stretches, fuller ones).
+ *
+ * Until then the images sat in a lattice: each came back to its own spot every
+ * 900 units of scroll, at its own size, with another photo. Here every image is
+ * placed once. The composer looks ahead along the scroll, both ways, and a
+ * little to every side, and wherever the view would hold fewer images than that
+ * stretch should, it adds one that comes into sight there: it tries a hundred or
+ * so (which side, how big, which path across the screen) against everything that
+ * will be on screen during that image's whole stay, and keeps the best. None
+ * covers another, the middle always holds one, big ones take turns left, centre
+ * and right.
+ *
+ * Once placed an image never moves of its own accord. It goes on through depth
+ * past the fog, or behind the camera, and is there again when you come back: the
+ * trail you left. Only images nobody has seen yet are ever dropped, when a pan
+ * has changed what they'd meet.
+ *
+ * No three.js and no page in here, so it runs on its own for testing.
+ */
+
+import { FAMILIES, SCENES_TALL, SCENES_WIDE, type Spot } from "./scenes";
+
+export type Shape = { aspect: number; project?: string };
+
+/** One image in the gallery: its place, its size, and the picture it always carries. */
+export type Run = {
+  id: number;
+  key: string;
+  x: number;
+  y: number;
+  /** How deep it is now: 0 at the camera; past it below that, far beyond the fog as it grows. */
+  depth: number;
+  height: number;
+  width: number;
+  picture: number;
+  /** Close to the camera: gone from this deep, whole from this deep. */
+  gone: number;
+  whole: number;
+  /** Somebody has seen it: it stays for good. */
+  seen: boolean;
+  size: Size;
+  /** 1 while nothing lies over it; as a nearer one slides over it, it steps back to 0 (makeWay). */
+  clear: number;
+  /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
+  spare: boolean;
+};
+
+export type Size = "large" | "medium" | "small";
+
+/** The view it composes for: where the camera is, and half of what it shows across and down at a distance of one. */
+export type Eye = { x: number; y: number; halfX: number; halfY: number };
+
+/** A way the view can go: through the scroll (+1 down, -1 up), or sideways. */
+type Way = { scroll: 1 | -1 } | { x: number; y: number };
+
+/** An image as it stands on screen: middle and half its size, with the screen's edges at -1 and 1. */
+type Box = { x: number; y: number; w: number; h: number };
+
+/**
+ * The fog images come out of and go into: from FOG_NEAR they fade, at FOG_FAR
+ * they're gone (scene.tsx draws it). In the lattice it began at 240 and ended at
+ * 480, and two images in five hung there half seen; now they're in it briefly.
+ */
+export const FOG_NEAR = 300;
+export const FOG_FAR = 420;
+/** How strongly an image this deep shows. */
+export function throughFog(depth: number) {
+  const f = clamp((depth - FOG_NEAR) / (FOG_FAR - FOG_NEAR), 0, 1);
+  return 1 - f * f * (3 - 2 * f);
+}
+/** From this deep on an image is as good as gone (a tenth of its strength)… */
+const LOST = 396;
+/** …at this depth it has clearly arrived (a quarter)… */
+const ARRIVED = 381;
+/** …and up to here it's solid. */
+const SOLID = 340;
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** The numbers a composition goes by. Sizes are shares of the screen's height at 300 deep, so they hold on any screen. */
+export type Rules = {
+  /** The images in view in each kind of stretch, and how long one lasts, in units of scroll. */
+  stretches: { images: number; share: number; from: number; to: number }[];
+  /** The same between scenes and families (scenes.ts), which bring their own. */
+  between: Rules["stretches"];
+  /** Never more than this many. */
+  most: number;
+  sizes: Record<Size, { from: number; to: number; /** How tall it may get as it passes, and how tall one comes in from the camera. */ top: number; enter: number }>;
+  /** No image gets wider than this share of the screen. */
+  widest: number;
+  /** A large one is this much of the screen's height or more. */
+  large: number;
+  /** A view always holds one at least this tall. */
+  anchor: number;
+  /** Clear space around each image, as a share of the screen's height. */
+  air: number;
+};
+
+export const LAPTOP: Rules = {
+  stretches: [
+    { images: 2.2, share: 0.24, from: 420, to: 760 },
+    { images: 3.2, share: 0.24, from: 420, to: 820 },
+    { images: 4.6, share: 0.12, from: 260, to: 460 },
+    { images: 6.3, share: 0.2, from: 420, to: 760 },
+    { images: 7.4, share: 0.2, from: 480, to: 800 },
+  ],
+  between: [
+    { images: 2.2, share: 0.6, from: 300, to: 600 },
+    { images: 3.2, share: 0.4, from: 300, to: 600 },
+  ],
+  most: 8,
+  sizes: {
+    large: { from: 0.24, to: 0.4, top: 0.56, enter: 0.5 },
+    medium: { from: 0.125, to: 0.2, top: 0.42, enter: 0.34 },
+    small: { from: 0.07, to: 0.1, top: 0.24, enter: 0.2 },
+  },
+  widest: 0.52,
+  large: 0.36,
+  anchor: 0.2,
+  air: 0.025,
+};
+
+export const PHONE: Rules = {
+  stretches: [
+    { images: 2.2, share: 0.24, from: 420, to: 760 },
+    { images: 3.2, share: 0.24, from: 420, to: 820 },
+    { images: 4, share: 0.08, from: 200, to: 380 },
+    { images: 5.4, share: 0.44, from: 480, to: 860 },
+  ],
+  between: [
+    { images: 2.2, share: 0.7, from: 300, to: 600 },
+    { images: 3, share: 0.3, from: 300, to: 600 },
+  ],
+  most: 6,
+  sizes: {
+    large: { from: 0.19, to: 0.28, top: 0.42, enter: 0.38 },
+    medium: { from: 0.11, to: 0.16, top: 0.33, enter: 0.27 },
+    small: { from: 0.055, to: 0.08, top: 0.2, enter: 0.17 },
+  },
+  widest: 0.86,
+  large: 0.26,
+  anchor: 0.16,
+  air: 0.016,
+};
+
+/** It composes this far ahead, both ways; an image is asked for about a second before it shows. */
+const AHEAD = 460;
+/** …in steps this long. */
+const STEP = 12;
+/** …and looks at an image's stay this often. */
+const LOOK = 18;
+/** Two images arrive at least this far apart (at most three in a quarter second of a brisk scroll). */
+const APART = 24;
+/** Two images this close (a share of the screen's height) count as touching: the farther has made way by then. */
+const TOUCHING = 0.004;
+/** A scene or a family is placed when what's composed comes this close to it. */
+const GATHERS = 320;
+/** Panned further than this, what lies ahead is composed anew. */
+const PANNED = 14;
+/** To each side it composes this far. */
+const BESIDE = 260;
+const BESIDE_STEP = 30;
+const SIDES = [
+  { x: 1, y: 0 },
+  { x: -1, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: -1 },
+];
+/** Scrolled further than this since it rested, the spares go. */
+const SCROLLED = 6;
+/** How many it tries for each place. */
+const TRIES = 110;
+/** …and the best few of them get a closer look. */
+const KEEPS = 6;
+/** What it remembers of the images it placed, so the next ones differ. */
+const REMEMBERS = 16;
+/** Pictures shown in the last so many images don't come again. */
+const PICTURES_APART = 60;
+const MOST_RUNS = 4000;
+
+type Sample = {
+  /** How far along the way. */
+  at: number;
+  boxes: { run: Run; box: Box; close: number }[];
+  /** How many of them count as in view. */
+  n: number;
+  want: number;
+  middle: boolean;
+  large: boolean;
+  smallest: number;
+  tallest: number;
+  /** Whether one of them is solid, not half in the fog. */
+  solid: boolean;
+  /** How many stand in each third across (down, on a phone). */
+  thirds: [number, number, number];
+};
+
+export class Composer {
+  runs: Run[] = [];
+  scroll = 0;
+  /** Changes whenever images are added or dropped. */
+  version = 0;
+  private near: Run[] = [];
+  /** How many spares there are, and the scroll they were put there at. */
+  private spares = 0;
+  private restedAt = 0;
+  private shape: { halfX: number; halfY: number } | null = null;
+  private side = 0;
+  private kind: "site" | "b" | "c";
+  /** The points where a scene or a family comes together, and which one it is (scenes.ts). */
+  private points = new Map<number, { at: number; pick: number; flipX: number; flipY: number }>();
+  private nextId = 1;
+  private random: () => number;
+  /** Composed up to here, going down and going up, in units of scroll. */
+  private done = { down: 0, up: 0 };
+  private from: { x: number; y: number } | null = null;
+  private memory: { x: number; y: number; h: number; side: number; size: Size }[] = [];
+  private shown: number[] = [];
+  private thirds = [0, 0, 0];
+  private plan = new Map<number, { from: number; to: number; images: number }>();
+
+  private shapes: Shape[];
+  private rules: Rules;
+  /** Whether a picture has been downloaded: those come first, so none is waited for. */
+  private loaded: (picture: number) => boolean;
+
+  constructor(
+    shapes: Shape[],
+    rules: Rules,
+    seed: number,
+    loaded: (picture: number) => boolean = () => true,
+    look: "site" | "b" | "c" = "site"
+  ) {
+    this.kind = look;
+    this.shapes = shapes;
+    this.rules = rules;
+    this.loaded = loaded;
+    let a = seed >>> 0;
+    this.random = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Another kind of screen: what nobody has seen yet is composed for it. */
+  setRules(rules: Rules) {
+    if (rules === this.rules) return;
+    this.rules = rules;
+    this.from = null;
+  }
+
+  private between(lo: number, hi: number) {
+    return lo + (hi - lo) * this.random();
+  }
+
+  /** Whether it goes away on a scroll down: the side of the screen's middle it's on (scene.tsx, comesCloser). */
+  private away(run: { x: number; y: number }, eye: Eye) {
+    return eye.halfY > eye.halfX ? run.y >= eye.y : run.x >= eye.x;
+  }
+
+  /** Every frame: the images move through depth, each its own way. */
+  move(by: number, eye: Eye) {
+    if (!by) return;
+    this.scroll += by;
+    const tall = eye.halfY > eye.halfX;
+    for (const run of this.runs) run.depth += (tall ? run.y >= eye.y : run.x >= eye.x) ? by : -by;
+  }
+
+  /** Marks what can be seen now: those stay. And where a pan slides one over another, the farther makes way. */
+  look(eye: Eye) {
+    const shown: { run: Run; box: Box }[] = [];
+    for (const run of this.runs) {
+      if (!this.shows(run, run.depth, eye)) {
+        run.clear = 1;
+        continue;
+      }
+      shown.push({ run, box: this.box(run, run.depth, eye.x, eye.y, eye) });
+    }
+    // Those that already made way stay behind until they're clear, or two at one depth would swap back and forth.
+    shown.sort((a, b) => Number(a.run.clear < 0.5) - Number(b.run.clear < 0.5) || a.run.depth - b.run.depth);
+    for (let i = 0; i < shown.length; i++) {
+      const { run, box } = shown[i];
+      let clear = 1;
+      for (let j = 0; j < i; j++) {
+        const { run: other, box: o } = shown[j];
+        if (other.clear < 0.5 || other.depth < this.nearest(other)) continue;
+        const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
+        const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
+        clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
+      }
+      run.clear = clear;
+      if (clear > 0.5) run.seen = true;
+    }
+  }
+
+  private box(run: Run, depth: number, x: number, y: number, eye: Eye): Box {
+    return {
+      x: (run.x - x) / (depth * eye.halfX),
+      y: (run.y - y) / (depth * eye.halfY),
+      w: run.width / 2 / (depth * eye.halfX),
+      h: run.height / 2 / (depth * eye.halfY),
+    };
+  }
+
+  private nearest(run: Run) {
+    return (run.gone + run.whole) / 2;
+  }
+
+  private shows(run: Run, depth: number, eye: Eye, x = eye.x, y = eye.y) {
+    if (depth < run.gone || depth > LOST + 20) return false;
+    const b = this.box(run, depth, x, y, eye);
+    return Math.abs(b.x) - b.w < 1 && Math.abs(b.y) - b.h < 1;
+  }
+
+  /** Where an image is, this far along a way. */
+  private along(run: Run, way: Way, at: number, eye: Eye): { depth: number; x: number; y: number } {
+    if ("scroll" in way) return { depth: run.depth + (this.away(run, eye) ? 1 : -1) * way.scroll * at, x: eye.x, y: eye.y };
+    return { depth: run.depth, x: eye.x + way.x * at, y: eye.y + way.y * at };
+  }
+
+  private place(scroll: number, x: number, y: number) {
+    return scroll + 1.1 * x + 0.9 * y;
+  }
+
+  /** The nth point along the scroll where several images come together. */
+  private point(n: number): { at: number; pick: number; flipX: number; flipY: number } {
+    const known = this.points.get(n);
+    if (known) return known;
+    const near = n > 0 ? this.point(n - 1) : n < 0 ? this.point(n + 1) : null;
+    const before = n > 1 ? this.point(n - 2) : n < -1 ? this.point(n + 2) : null;
+    const gap = this.kind === "b" ? this.between(560, 860) : this.between(400, 640);
+    const many = this.kind === "b" ? this.scenes().length : FAMILIES.length;
+    let pick = Math.floor(this.random() * many);
+    while (pick === near?.pick || (many > 5 && pick === before?.pick)) pick = Math.floor(this.random() * many);
+    const flip = () => (this.random() < 0.5 ? -1 : 1);
+    const point = { at: near ? near.at + (n > 0 ? gap : -gap) : this.between(-40, 60), pick, flipX: flip(), flipY: flip() };
+    this.points.set(n, point);
+    return point;
+  }
+
+  private scenes() {
+    return this.rules === PHONE ? SCENES_TALL : SCENES_WIDE;
+  }
+
+  /** The number of images this point of the gallery should hold: stretches of scroll, and across a pan too. */
+  private want(scroll: number, x: number, y: number) {
+    const s = this.place(scroll, x, y);
+    let n = 0;
+    let part = this.stretch(0);
+    while (s >= part.to) part = this.stretch(++n);
+    while (s < part.from) part = this.stretch(--n);
+    return part.images;
+  }
+
+  private stretch(n: number): { from: number; to: number; images: number } {
+    const known = this.plan.get(n);
+    if (known) return known;
+    const stretches = this.kind === "site" ? this.rules.stretches : this.rules.between;
+    const next = n > 0 ? this.stretch(n - 1) : n < 0 ? this.stretch(n + 1) : null;
+    // Never the same kind twice running.
+    const kinds = stretches.filter((s) => s.images !== next?.images);
+    let pick = this.random() * kinds.reduce((t, s) => t + s.share, 0);
+    let kind = kinds[0];
+    for (const s of kinds) {
+      kind = s;
+      pick -= s.share;
+      if (pick <= 0) break;
+    }
+    const length = this.between(kind.from, kind.to);
+    const from = !next ? -length * this.random() : n > 0 ? next.to : next.from - length;
+    const part = { from, to: from + length, images: kind.images };
+    this.plan.set(n, part);
+    return part;
+  }
+
+  /** What the view holds, this far along a way. */
+  private sample(way: Way, at: number, eye: Eye): Sample {
+    const boxes: Sample["boxes"] = [];
+    let middle = false;
+    let large = false;
+    let smallest = 9;
+    let tallest = 0;
+    let solid = false;
+    const thirds: [number, number, number] = [0, 0, 0];
+    const tall = eye.halfY > eye.halfX;
+    let n = 0;
+    for (const run of this.near) {
+      const { depth, x, y } = this.along(run, way, at, eye);
+      if (depth < this.nearest(run) * 0.92 || depth > LOST + 12) continue;
+      const box = this.box(run, depth, x, y, eye);
+      if (Math.abs(box.x) - box.w > 1 || Math.abs(box.y) - box.h > 1) continue;
+      const counts = depth >= this.nearest(run) && depth < LOST;
+      boxes.push({ run, box, close: 1 / depth });
+      if (!counts) continue;
+      n++;
+      if (depth < SOLID) solid = true;
+      thirds[thirdOf(tall ? -box.y : box.x)]++;
+      if (inMiddle(box)) middle = true;
+      if (box.h > this.rules.large) large = true;
+      smallest = Math.min(smallest, box.h);
+      tallest = Math.max(tallest, box.h);
+    }
+    const s = "scroll" in way ? this.want(this.scroll + way.scroll * at, eye.x, eye.y) : this.want(this.scroll, eye.x + way.x * at, eye.y + way.y * at);
+    return { at, boxes, n, want: s, middle, large, smallest, tallest, solid, thirds };
+  }
+
+  /** Of all the images there are, those that could come into sight within what's composed ahead. */
+  private gather(eye: Eye) {
+    const far = LOST + AHEAD + 120;
+    const wide = LOST * eye.halfX + BESIDE + 60;
+    const high = LOST * eye.halfY + BESIDE + 60;
+    this.near = this.runs.filter(
+      (run) =>
+        run.depth > -far &&
+        run.depth < far &&
+        Math.abs(run.x - eye.x) - run.width / 2 < wide &&
+        Math.abs(run.y - eye.y) - run.height / 2 < high
+    );
+  }
+
+  /**
+   * Composes what lies ahead, for at most this long (milliseconds). `going` is
+   * where the view is heading, so that comes first.
+   */
+  compose(eye: Eye, going: { scroll: 1 | -1; x: number; y: number; still?: boolean }, budget = 1.5, now: () => number = () => performance.now()) {
+    const started = now();
+    const over = () => now() - started > budget;
+    const pans = Math.hypot(going.x, going.y);
+    if (!this.from || Math.hypot(eye.x - this.from.x, eye.y - this.from.y) > PANNED) {
+      const first = !this.from && !this.runs.length;
+      this.from = { x: eye.x, y: eye.y };
+      this.done = { down: this.scroll, up: -this.scroll };
+      if (first) this.begin(eye);
+      else this.panned(eye);
+    }
+    this.reshaped(eye);
+    if (!this.spares || pans > 0) this.restedAt = this.scroll;
+    if (this.spares && Math.abs(this.scroll - this.restedAt) > SCROLLED) this.dropSpares();
+    this.gather(eye);
+    // Panning: what comes over that edge. How the gallery scrolls from here is composed as the pan ends.
+    if (pans > 0) {
+      const way = { x: going.x / pans, y: going.y / pans };
+      for (let i = 0; i < 3 && !over(); i++) if (!this.beside(way, eye)) break;
+    }
+    const far = pans > 0 ? 2 * STEP : AHEAD;
+    for (const scroll of going.scroll > 0 ? ([1, -1] as const) : ([-1, 1] as const)) {
+      while (this.ahead(scroll, eye, far)) if (over()) return;
+    }
+    if (!going.still || pans > 0 || Math.abs(this.scroll - this.restedAt) > 1) return;
+    // At rest, something to each side, a side at a time.
+    this.side = (this.side + 1) % SIDES.length;
+    this.beside(SIDES[this.side], eye);
+  }
+
+  /** The window changed shape. What's composed ahead is composed anew; what it now shows beside the old view is filled. */
+  private reshaped(eye: Eye) {
+    const was = this.shape;
+    if (was && Math.abs(eye.halfX / was.halfX - 1) < 0.01 && Math.abs(eye.halfY / was.halfY - 1) < 0.01) return;
+    this.shape = { halfX: eye.halfX, halfY: eye.halfY };
+    if (!was) return;
+    this.done = { down: this.scroll, up: -this.scroll };
+    this.panned(eye);
+    this.near = this.runs;
+    const old = { ...eye, ...was };
+    const wider = eye.halfX / was.halfX > 1.01 || eye.halfY / was.halfY > 1.01;
+    for (let i = 0; wider && i < 4; i++) {
+      const view = this.sample({ scroll: 1 }, 0, eye);
+      if (view.want - view.n < 0.5) return;
+      const added = this.best({ scroll: 1 }, 0, eye, 90, () => {
+        const picture = this.pickFor(undefined);
+        if (picture < 0) return null;
+        const spot = { x: this.between(-0.95, 0.95), y: this.between(-0.9, 0.9), h: this.between(this.rules.anchor * 0.6, this.rules.large) };
+        // Where the old window didn't reach: there it may come up on the spot.
+        const run = this.standing({ scroll: 1 }, 0, eye, spot, this.between(150, SOLID), picture, true);
+        return run && this.shows(run, run.depth, old) ? null : run;
+      }, true);
+      if (!added) return;
+    }
+  }
+
+  private dropSpares() {
+    this.spares = 0;
+    const kept = this.runs.filter((run) => run.seen || !run.spare);
+    if (kept.length === this.runs.length) return;
+    this.runs = kept;
+    this.version++;
+  }
+
+  /** As a visit starts the view is already in the middle of things: composed as if it had been scrolled to. */
+  private begin(eye: Eye) {
+    const back = AHEAD + 60;
+    this.scroll -= back;
+    this.done.down = this.scroll;
+    this.near = this.runs;
+    while (this.done.down < this.scroll + back + AHEAD) {
+      this.step(1, this.done.down - this.scroll, eye);
+      this.done.down += STEP;
+    }
+    this.move(back, eye);
+    this.done.up = -this.scroll;
+  }
+
+  /** One more step of what lies ahead that way; false once it's far enough. */
+  private ahead(scroll: 1 | -1, eye: Eye, far: number): boolean {
+    const key = scroll > 0 ? "down" : "up";
+    const here = scroll * this.scroll;
+    if (this.done[key] < here) this.done[key] = here;
+    const at = this.done[key] - here;
+    if (at > far) return false;
+    this.step(scroll, at, eye);
+    this.done[key] += STEP;
+    return true;
+  }
+
+  private step(scroll: 1 | -1, at: number, eye: Eye) {
+    const way = { scroll } as const;
+    if (this.kind !== "site") this.gatherings(way, at, eye);
+    const first = this.sample(way, at + LOOK, eye);
+    const n = first.n;
+    const short = first.want - n;
+    // Fewer than it should hold, or nothing in the middle soon: one more.
+    if (short > 0.5 || (!first.middle && n < this.rules.most)) this.add(way, at, eye, !first.middle);
+  }
+
+  /** Where a scene or a family comes together a little further on, its images are placed first. */
+  private gatherings(way: { scroll: 1 | -1 }, at: number, eye: Eye) {
+    const soon = at + GATHERS;
+    const here = this.place(this.scroll, eye.x, eye.y);
+    const from = here + way.scroll * soon;
+    let n = 0;
+    const step = from >= this.point(0).at ? 1 : -1;
+    while (step > 0 ? this.point(n + 1).at <= from + STEP : this.point(n).at > from + STEP) n += step;
+    for (const k of [n - 1, n, n + 1]) {
+      const point = this.point(k);
+      const off = way.scroll * (point.at - from);
+      if (off < 0 || off >= STEP) continue;
+      // Whole, or nearly, or not at all: another one is tried in its place.
+      for (let tries = 0; tries < 5; tries++) {
+        const before = { runs: [...this.runs], near: [...this.near], shown: [...this.shown], memory: [...this.memory], thirds: [...this.thirds] };
+        const [placed, of] = this.kind === "b" ? this.scene(way, soon + off, point, eye) : this.family(way, soon + off, point, eye);
+        if (placed >= Math.min(of, Math.max(2, Math.ceil(of * 0.7)))) break;
+        this.runs = before.runs;
+        this.near = before.near;
+        this.shown = before.shown;
+        this.memory = before.memory;
+        this.thirds = before.thirds;
+        point.pick = Math.floor(this.random() * (this.kind === "b" ? this.scenes().length : FAMILIES.length));
+        point.flipX = -point.flipX;
+        if (tries % 2) point.flipY = -point.flipY;
+      }
+    }
+  }
+
+  /** An image that stands at this place on the screen, this deep, once the view has gone this far. */
+  private standing(way: { scroll: 1 | -1 }, at: number, eye: Eye, spot: { x: number; y: number; h: number }, depth: number, picture: number, inSight = false): Run | null {
+    const { rules } = this;
+    const { aspect } = this.shapes[picture];
+    const height = spot.h * 2 * depth * eye.halfY;
+    const width = height * aspect;
+    if (width > rules.widest * 2 * depth * eye.halfX) return null;
+    const size: Size = spot.h > rules.large * 0.9 ? "large" : spot.h > rules.anchor ? "medium" : "small";
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, spare: false };
+    const top = Math.max(rules.sizes[size].top, Math.min(rules.sizes.large.top, spot.h * 1.3));
+    const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * Math.min(1, rules.widest * 1.15)));
+    run.gone = nearest * 0.84;
+    run.whole = nearest * 1.16;
+    if (depth < run.whole) return null;
+    run.x = eye.x + spot.x * depth * eye.halfX;
+    run.y = eye.y + spot.y * depth * eye.halfY;
+    run.depth = depth - (this.away(run, eye) ? 1 : -1) * way.scroll * at;
+    // It can't be put where it would be in sight already.
+    return !inSight && this.shows(run, run.depth, eye) ? null : run;
+  }
+
+  private pickFor(shape: Spot["shape"], among?: number[]) {
+    for (let i = 0; i < 40; i++) {
+      const picture = among ? among[Math.floor(this.random() * among.length)] : Math.floor(this.random() * this.shapes.length);
+      const { aspect } = this.shapes[picture];
+      if ((shape === "tall" && aspect > 0.95) || (shape === "wide" && aspect < 1.15) || this.shown.includes(picture)) continue;
+      return picture;
+    }
+    return -1;
+  }
+
+  /**
+   * How deep each of a group's images stands. On each side of the middle the
+   * outermost is the nearest: what's deeper moves out more slowly as it comes
+   * closer, so the group opens up instead of running into itself. A little apart
+   * in depth, they arrive one after another.
+   */
+  private depths(spots: { x: number; y: number }[], eye: Eye, from: number, to: number) {
+    const tall = eye.halfY > eye.halfX;
+    const depths = new Map<number, number>();
+    for (const side of [1, -1]) {
+      let depth = this.between(from, to);
+      spots
+        .map((spot, i) => ({ i, side: (tall ? spot.y : spot.x) >= 0 ? 1 : -1, out: Math.hypot(spot.x * eye.halfX, spot.y * eye.halfY) }))
+        .filter((spot) => spot.side === side)
+        .sort((a, b) => b.out - a.out)
+        .forEach(({ i }) => {
+          depths.set(i, depth);
+          depth += this.between(26, 40);
+        });
+    }
+    return depths;
+  }
+
+  private scene(way: { scroll: 1 | -1 }, at: number, point: { pick: number; flipX: number; flipY: number }, eye: Eye): [placed: number, of: number] {
+    const spots = this.scenes()
+      [point.pick].map((spot) => ({
+        ...spot,
+        x: spot.x * point.flipX + this.between(-0.04, 0.04),
+        y: spot.y * point.flipY + this.between(-0.04, 0.04),
+      }))
+      .sort((a, b) => b.h - a.h);
+    const depths = this.depths(spots, eye, 175, 225);
+    let n = 0;
+    spots.forEach((spot, i) => {
+      const placed = this.best(way, Math.max(0, at - 320), eye, 110, () => {
+        const picture = this.pickFor(spot.shape);
+        return picture < 0 ? null : this.standing(way, at, eye, spot, (depths.get(i) ?? 200) + this.between(-16, 16), picture);
+      }, true);
+      if (placed) n++;
+    });
+    return [n, spots.length];
+  }
+
+  private family(way: { scroll: 1 | -1 }, at: number, point: { pick: number; flipX: number; flipY: number }, eye: Eye): [placed: number, of: number] {
+    const spots = FAMILIES[point.pick];
+    // A project with enough pictures not seen lately.
+    let members: number[] = [];
+    for (let i = 0; i < 12 && members.length < spots.length + 2; i++) {
+      const project = this.shapes[Math.floor(this.random() * this.shapes.length)].project;
+      members = this.shapes.flatMap((shape, k) => (shape.project === project && !this.shown.includes(k) ? [k] : []));
+    }
+    const tall = eye.halfY > eye.halfX;
+    const h = tall ? this.between(0.2, 0.26) : this.between(0.28, 0.4);
+    // On one side of the middle, so it all goes the same way.
+    const middle = {
+      x: point.flipX * (tall ? this.between(0, 0.2) : this.between(0.4, 0.54)),
+      y: point.flipY * (tall ? this.between(0.4, 0.5) : this.between(0, 0.2)),
+    };
+    const ratio = eye.halfY / eye.halfX;
+    const places = spots.map((spot) => ({ x: middle.x + point.flipX * spot.x * h * 2 * ratio, y: middle.y + point.flipY * spot.y * h * 2, h: spot.h * h }));
+    const depths = this.depths(places, eye, 180, 215);
+    let n = 0;
+    places.forEach((place, i) => {
+      const placed = this.best(way, Math.max(0, at - 320), eye, 110, () => {
+        const picture = this.pickFor(i && spots.length !== 2 ? undefined : "tall", members);
+        return picture < 0 ? null : this.standing(way, at, eye, place, (depths.get(i) ?? 200) + this.between(-12, 12), picture);
+      }, true);
+      if (placed) n++;
+    });
+    return [n, spots.length];
+  }
+
+  /** Something to come upon to that side. */
+  private beside(way: { x: number; y: number }, eye: Eye): boolean {
+    for (let at = 14; at <= BESIDE; at += BESIDE_STEP) {
+      const view = this.sample(way, at + 10, eye);
+      if (!view.middle && at > 50 && view.n < this.rules.most && this.add(way, at + 10, eye, true)) return true;
+      if (view.want - view.n > 0.5 && this.add(way, at, eye, false)) return true;
+    }
+    return false;
+  }
+
+  /** When, along a scroll, an image has clearly arrived. */
+  private arrives(run: Run, scroll: 1 | -1, eye: Eye) {
+    const away = this.away(run, eye) === scroll > 0;
+    return away ? this.enters(run, eye) - run.depth : run.depth - ARRIVED;
+  }
+
+  /** The depth at which one that goes away comes into view: from the camera, or over the screen's edge. */
+  private enters(run: Run, eye: Eye) {
+    return Math.max(
+      this.nearest(run),
+      (Math.abs(run.x - eye.x) - run.width / 2) / eye.halfX,
+      (Math.abs(run.y - eye.y) - run.height / 2) / eye.halfY
+    );
+  }
+
+  /** Tries many images that would come into sight there, and places the best. */
+  private add(way: Way, at: number, eye: Eye, middle: boolean): boolean {
+    const scrolls = "scroll" in way;
+    const from = scrolls || !middle ? at : Math.max(0, at - 120);
+    return this.best(way, from, eye, TRIES, (noLarge) => this.invent(way, at, eye, noLarge, middle));
+  }
+
+  /** Tries this many of what `make` comes up with, and places the best. */
+  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false): boolean {
+    const scrolls = "scroll" in way;
+    // Beside the view it's a spare: it only has to do along the pan, and goes if the gallery scrolls instead.
+    const spare = !scrolls;
+    const samples: Sample[] = [];
+    const until = scrolls ? 400 + (this.kind === "site" ? 0 : 240) : 220;
+    for (let u = from; u < from + until; u += LOOK) samples.push(this.sample(way, u, eye));
+    const arrivals: number[] = [];
+    const exits: number[] = [];
+    if (scrolls)
+      for (const run of this.near) {
+        // Off to the side all the way through the fog: it never comes in.
+        if (this.enters(run, eye) > ARRIVED) continue;
+        arrivals.push(this.arrives(run, way.scroll, eye));
+        exits.push(-this.arrives(run, way.scroll > 0 ? -1 : 1, eye));
+      }
+
+    const early = samples.slice(0, 12);
+    const noLarge = !early.some((s) => s.large);
+    const good: { run: Run; cost: number }[] = [];
+    let least = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < tries; i++) {
+      const run = make(noLarge);
+      if (!run) continue;
+      if (scrolls) {
+        const arrives = this.arrives(run, way.scroll, eye);
+        if (arrivals.some((a) => Math.abs(a - arrives) < APART)) continue;
+        // Leaving together would be arriving together on the way back.
+        const leaves = -this.arrives(run, way.scroll > 0 ? -1 : 1, eye);
+        if (exits.some((a) => Math.abs(a - leaves) < (group ? APART / 2 : APART))) continue;
+      }
+      let cost = this.judge(run, way, samples, eye, scrolls);
+      // Seen on the pan it stays: better if it doesn't come back in together with another as the gallery scrolls on.
+      if (spare && cost < least) cost += 1.5 * this.crowds(run, eye);
+      if (cost >= least || cost === Number.POSITIVE_INFINITY) continue;
+      good.push({ run, cost });
+      if (good.length < KEEPS) continue;
+      good.sort((a, b) => a.cost - b.cost);
+      good.length = KEEPS;
+      least = good[KEEPS - 1].cost;
+    }
+    good.sort((a, b) => a.cost - b.cost);
+    const best = good.find(({ run }) => spare || this.clear(run, eye))?.run;
+    if (!best) return false;
+    best.id = this.nextId++;
+    best.key = `run-${best.id}`;
+    best.spare = spare;
+    if (spare) this.spares++;
+    this.runs.push(best);
+    if (this.near !== this.runs) this.near.push(best);
+    if (this.runs.length > MOST_RUNS) this.forget(eye);
+    this.shown.push(best.picture);
+    if (this.shown.length > PICTURES_APART) this.shown.shift();
+    this.remember(best, eye);
+    this.version++;
+    return true;
+  }
+
+  /** How many times, either way through the scroll, it would arrive together with another. */
+  private crowds(run: Run, eye: Eye) {
+    if (this.enters(run, eye) > ARRIVED) return 0;
+    let n = 0;
+    for (const scroll of [1, -1] as const) {
+      const at = this.arrives(run, scroll, eye);
+      if (at < 0) continue;
+      for (const other of this.near)
+        if (Math.abs(this.arrives(other, scroll, eye) - at) < APART && this.enters(other, eye) <= ARRIVED) n++;
+    }
+    return n;
+  }
+
+  /** A closer look, at short steps: it covers no other from its arrival to its leaving, as the gallery scrolls. */
+  private clear(run: Run, eye: Eye) {
+    const away = this.away(run, eye);
+    for (const other of this.near) {
+      const same = this.away(other, eye) === away;
+      // Going the same way they keep their distance in depth; else they pass each other.
+      const from = this.nearest(run) * 0.92;
+      for (let depth = from; depth < LOST + 12; depth += 7) {
+        const deep = same ? other.depth + depth - run.depth : other.depth + run.depth - depth;
+        if (deep < this.nearest(other) * 0.92 || deep > LOST + 12) continue;
+        if (Math.abs((run.x - eye.x) / depth - (other.x - eye.x) / deep) > run.width / 2 / depth + other.width / 2 / deep) continue;
+        if (Math.abs((run.y - eye.y) / depth - (other.y - eye.y) / deep) > run.height / 2 / depth + other.height / 2 / deep) continue;
+        const u = (run.x - eye.x) / depth / eye.halfX;
+        const v = (run.y - eye.y) / depth / eye.halfY;
+        if (Math.abs(u) - run.width / 2 / depth / eye.halfX < 1 && Math.abs(v) - run.height / 2 / depth / eye.halfY < 1) return false;
+      }
+    }
+    return true;
+  }
+
+  /** One image that would come into sight at that point, at random. */
+  private invent(way: Way, at: number, eye: Eye, noLarge: boolean, middle: boolean): Run | null {
+    const { rules } = this;
+    const roll = this.random();
+    const size: Size = roll < (noLarge ? 0.5 : 0.08) ? "large" : roll < (noLarge ? 0.72 : 0.5) ? "medium" : "small";
+    const kind = rules.sizes[size];
+    const picture = Math.floor(this.random() * this.shapes.length);
+    if (this.shown.includes(picture)) return null;
+    const { aspect } = this.shapes[picture];
+    const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
+    const width = height * aspect;
+    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, spare: false };
+    const limit = (top: number) => {
+      // At rest it's there or it isn't, halfway between the two (scene.tsx, nearStrength).
+      const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * rules.widest));
+      run.gone = nearest * 0.84;
+      run.whole = nearest * 1.16;
+    };
+    limit(kind.top);
+
+    if ("scroll" in way) {
+      // Somewhere along its stay it stands at this place on the screen.
+      const deep = this.between(this.nearest(run) * 1.05, 400);
+      const reach = middle ? 0.45 : 1.05;
+      run.x = eye.x + this.between(-reach, reach) * deep * eye.halfX;
+      run.y = eye.y + this.between(-reach, reach) * deep * eye.halfY;
+      const away = this.away(run, eye) === way.scroll > 0;
+      if (away) {
+        // It comes in over the screen's edge, or, smaller, from the camera.
+        if (this.enters(run, eye) <= this.nearest(run)) limit(kind.enter);
+        const enters = this.enters(run, eye);
+        if (enters > ARRIVED - 60) return null;
+        run.depth = enters - at;
+      } else {
+        const b = this.box(run, LOST, eye.x, eye.y, eye);
+        if (Math.abs(b.x) - b.w > 0.96 || Math.abs(b.y) - b.h > 0.96) return null;
+        run.depth = LOST + at;
+      }
+      return run;
+    }
+
+    if (middle) {
+      // Beyond the edge now, in the middle once the view has gone this far.
+      run.depth = this.between(run.whole, Math.min(370, (1.6 * at) / Math.hypot(way.x * eye.halfX, way.y * eye.halfY)));
+      if (run.depth < run.whole) return null;
+      run.x = eye.x + way.x * at + this.between(-0.3, 0.3) * run.depth * eye.halfX;
+      run.y = eye.y + way.y * at + this.between(-0.3, 0.3) * run.depth * eye.halfY;
+      return this.shows(run, run.depth, eye) ? null : run;
+    }
+    run.depth = this.between(this.nearest(run) * 1.1, 370);
+    if (run.depth < run.whole) return null;
+    const across = Math.abs(way.x) > this.random();
+    if (across) {
+      run.x = eye.x + way.x * at + Math.sign(way.x) * (run.depth * eye.halfX + width / 2);
+      run.y = eye.y + way.y * at + this.between(-0.9, 0.9) * run.depth * eye.halfY;
+    } else {
+      run.x = eye.x + way.x * at + this.between(-0.9, 0.9) * run.depth * eye.halfX;
+      run.y = eye.y + way.y * at + Math.sign(way.y || 1) * (run.depth * eye.halfY + height / 2);
+    }
+    // Not in sight now.
+    if (this.shows(run, run.depth, eye)) return null;
+    return run;
+  }
+
+  /** How badly an image would sit with what's there during its stay; Infinity if it can't. */
+  private judge(run: Run, way: Way, samples: Sample[], eye: Eye, arriving: boolean): number {
+    const { rules } = this;
+    let cost = 0;
+    let stays = 0;
+    let bigFor = 0;
+    let third = 0;
+    const tall = eye.halfY > eye.halfX;
+    for (const sample of samples) {
+      const { depth, x, y } = this.along(run, way, sample.at, eye);
+      const nearest = this.nearest(run);
+      if (depth < nearest * 0.92 || depth > LOST + 12) {
+        if (stays && arriving) break;
+        continue;
+      }
+      const box = this.box(run, depth, x, y, eye);
+      if (Math.abs(box.x) - box.w > 1 || Math.abs(box.y) - box.h > 1) {
+        if (stays && arriving) break;
+        continue;
+      }
+      // None covers another, with some air between; the cursor's lean moves them against each other a little (PARALLAX_AMOUNT).
+      let near = 0;
+      for (const other of sample.boxes) {
+        const o = other.box;
+        const lean = 3 * Math.abs(1 / depth - other.close);
+        const airX = (rules.air * 2 * eye.halfY + lean) / eye.halfX;
+        const airY = rules.air * 2 + lean / eye.halfY;
+        const gapX = Math.abs(box.x - o.x) - box.w - o.w;
+        const gapY = Math.abs(box.y - o.y) - box.h - o.h;
+        if (gapX < airX && gapY < airY) return Number.POSITIVE_INFINITY;
+        const gap = Math.max(gapX * eye.halfX, gapY * eye.halfY) / eye.halfY;
+        if (gap < 0.2) near += (0.2 - gap) * 2;
+      }
+      if (depth < nearest || depth > LOST) continue;
+      const n = sample.n + 1;
+      if (n > rules.most) return Number.POSITIVE_INFINITY;
+      stays++;
+      const beyond = n - sample.want;
+      cost += beyond > 0.6 ? ((beyond - 0.2) ** 2 * 7) / sample.want : -0.25;
+      cost += near;
+      if (inMiddle(box)) cost -= sample.middle ? 0 : 1.6;
+      const big = Math.max(sample.tallest, box.h);
+      if (box.h > rules.large) {
+        bigFor++;
+        const place = tall ? -box.y : box.x;
+        third += place;
+        cost += sample.large ? 1.2 : -0.9;
+      }
+      // One of them at least is solid, and not all of them tiny.
+      if (!sample.solid) cost += depth < SOLID ? -1.1 : 0.5;
+      if (big < rules.anchor) cost += 0.6;
+      // Spread over the screen, not all in one third of it.
+      const here = thirdOf(tall ? -box.y : box.x);
+      cost += 0.3 * (3 * sample.thirds[here] - sample.n) * (sample.n > 1 ? 1 : 0.5);
+      // Something big and something small together.
+      const small = Math.min(sample.smallest, box.h);
+      if (big >= 2.1 * small) cost -= 0.35;
+    }
+    if (arriving && stays < 4) return Number.POSITIVE_INFINITY;
+    if (!stays) return 0;
+    if (bigFor) {
+      // Large ones take turns left, centre and right (top, middle and bottom on a phone).
+      const at = third / bigFor;
+      const turn = thirdOf(at);
+      const usual = (this.thirds[0] + this.thirds[1] + this.thirds[2]) / 3;
+      cost += clamp(this.thirds[turn] - usual, -3, 3) * 1.5;
+    }
+    // Not where one like it was a while ago.
+    const it = this.sketch(run, eye);
+    for (let i = 0; i < this.memory.length; i++) {
+      const m = this.memory[i];
+      const apart = Math.hypot(it.x - m.x, it.y - m.y) + Math.abs(Math.log(it.h / m.h)) * 0.5 + (it.side === m.side ? 0 : 0.35);
+      if (apart < 0.6) cost += (0.6 - apart) * 4;
+    }
+    const project = this.shapes[run.picture].project;
+    for (const { run: other } of samples[0].boxes) if (project && this.shapes[other.picture].project === project) cost += 0.8;
+    // Only a slight preference: chosen by that, a phone would go round the few it has.
+    if (!this.loaded(run.picture)) cost += 0.2;
+    return cost + this.random() * 0.8;
+  }
+
+  /** An image's path across the screen in a few numbers. */
+  private sketch(run: Run, eye: Eye) {
+    return {
+      x: (run.x - eye.x) / (280 * eye.halfX),
+      y: (run.y - eye.y) / (280 * eye.halfY),
+      h: run.height / eye.halfY,
+      side: this.away(run, eye) ? 1 : -1,
+      size: run.size,
+    };
+  }
+
+  private remember(run: Run, eye: Eye) {
+    const it = this.sketch(run, eye);
+    this.memory.push(it);
+    if (this.memory.length > REMEMBERS) this.memory.shift();
+    if (run.size !== "large") return;
+    // Where it is while it's large.
+    const deep = clamp(run.height / (2 * eye.halfY * this.rules.large), this.nearest(run), 400);
+    const depth = (deep + this.nearest(run)) / 2;
+    const place = eye.halfY > eye.halfX ? -(run.y - eye.y) / (depth * eye.halfY) : (run.x - eye.x) / (depth * eye.halfX);
+    this.thirds[thirdOf(place)]++;
+  }
+
+  /**
+   * The view was panned. What was composed for scrolling from the old place, and
+   * nobody has seen, goes: it's composed anew from here. What stands beside the
+   * view stays, to be come upon.
+   */
+  private panned(eye: Eye) {
+    const kept = this.runs.filter((run) => run.seen || run.spare || (run.depth > run.whole && run.depth < SOLID && !this.shows(run, run.depth, eye)));
+    for (const run of kept) {
+      if (run.seen || run.spare) continue;
+      run.spare = true;
+      this.spares++;
+    }
+    if (kept.length === this.runs.length) return;
+    this.runs = kept;
+    this.version++;
+  }
+
+  /** Too many to keep: the farthest off go. */
+  private forget(eye: Eye) {
+    const off = (r: Run) => Math.abs(r.depth) + 2 * Math.hypot(r.x - eye.x, r.y - eye.y);
+    this.runs.sort((a, b) => off(a) - off(b));
+    this.runs.length = Math.floor(MOST_RUNS * 0.8);
+  }
+
+  /** The images to have ready: in view, or soon to be, whichever way the view goes. */
+  mounted(eye: Eye, margin = 240): Run[] {
+    return this.runs.filter(
+      (run) =>
+        run.depth > run.gone - margin &&
+        run.depth < LOST + margin &&
+        Math.abs(run.x - eye.x) - run.width / 2 < LOST * eye.halfX + 70 &&
+        Math.abs(run.y - eye.y) - run.height / 2 < LOST * eye.halfY + 70
+    );
+  }
+}
+
+/** Left, centre or right third of the screen (top, middle or bottom). */
+const thirdOf = (place: number) => (place < -1 / 3 ? 0 : place < 1 / 3 ? 1 : 2);
+
+/** Whether a part of it lies in the middle ninth of the screen, by a little more than a hair. */
+function inMiddle(box: Box) {
+  return Math.abs(box.x) - box.w < 0.31 && Math.abs(box.y) - box.h < 0.31;
+}
