@@ -1000,7 +1000,8 @@ export class Composer {
         if (gap < 0.2) near += (0.2 - gap) * 2;
       }
       if (depth < nearest || depth > LOST) continue;
-      if (sample.moving + 1 > rules.most) return Number.POSITIVE_INFINITY;
+      // The last place is kept for one that holds the middle, while nothing does.
+      if (sample.moving + 1 > rules.most - (sample.middle || inMiddle(box) ? 0 : 1)) return Number.POSITIVE_INFINITY;
       if (depth > FOCUS) continue;
       const n = sample.n + 1;
       stays++;
