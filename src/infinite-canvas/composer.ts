@@ -70,10 +70,11 @@ type Box = { x: number; y: number; w: number; h: number };
 /**
  * The fog images come out of and go into: from FOG_NEAR they fade, at FOG_FAR
  * they're gone (scene.tsx draws it). In the lattice it began at 240 and ended at
- * 480, and two images in five hung there half seen; now they're in it briefly.
+ * 480, and two images in five hung there half seen. Now they're in it briefly:
+ * 300 to 420, tried first, was still two fifths of a stay at a brisk scroll.
  */
-export const FOG_NEAR = 300;
-export const FOG_FAR = 420;
+export const FOG_NEAR = 325;
+export const FOG_FAR = 405;
 /** How strongly an image this deep shows. */
 export function throughFog(depth: number) {
   const f = clamp((depth - FOG_NEAR) / (FOG_FAR - FOG_NEAR), 0, 1);
@@ -85,11 +86,11 @@ export function throughFog(depth: number) {
  */
 export const FOCUS = (FOG_NEAR + FOG_FAR) / 2;
 /** From this deep on an image is as good as gone while the gallery moves (a tenth of its strength)… */
-const LOST = 396;
+const LOST = 389;
 /** …at this depth it has clearly arrived (a quarter)… */
-const ARRIVED = 381;
+const ARRIVED = 379;
 /** …and up to here it's solid. */
-const SOLID = 340;
+const SOLID = 345;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -166,15 +167,16 @@ const STEP = 12;
 /** …and looks at an image's stay this often. */
 const LOOK = 18;
 /** It makes sure of the middle this many steps further on. */
-const HOLES = 2;
+const HOLES = 3;
 /** Two images arrive at least this far apart (at most three in a quarter second of a brisk scroll). */
 const APART = 24;
 /** Two images this close (a share of the screen's height) count as touching: the farther has made way by then. */
 const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
-/** They arrive one after another, at least this far apart; the next one waits its turn. */
-const TURN_MS = 105;
+/** At most three arrive in this long, and never two within TURN_GAP_MS; the next one waits its turn. */
+const TURN_MS = 275;
+const TURN_GAP_MS = 40;
 /** At rest this long with nothing in the middle, one comes up there, over this long. */
 const RISES_AFTER_MS = 220;
 const RISES_MS = 650;
@@ -257,8 +259,8 @@ export class Composer {
     tries: number;
     before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
   } | null = null;
-  /** When the last one arrived, and how many are here. */
-  private arrived = 0;
+  /** When the last three arrived, the latest first, and how many are here. */
+  private arrived = [0, 0, 0];
   private here = 0;
   /** Since when the gallery has rested, by the clock `look` is given. */
   private restsSince: number | null = null;
@@ -387,11 +389,11 @@ export class Composer {
       if (wish <= ASKS) return wish;
       const starting = now - (this.began ?? now) < 300;
       const full = this.here >= this.rules.most;
-      if (!starting && (full || now - this.arrived < TURN_MS)) return run.depth > SOLID ? (full ? 0.08 : ASKS) : 0;
+      if (!starting && (full || now - this.arrived[2] < TURN_MS || now - this.arrived[0] < TURN_GAP_MS)) return run.depth > SOLID ? (full ? 0.08 : ASKS) : 0;
       run.here = true;
       run.seen = true;
       this.here++;
-      this.arrived = now;
+      this.arrived = [now, this.arrived[0], this.arrived[1]];
       // It waited, and is well inside by now: it comes up gently.
       if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) run.rose = { at: now, over: 380 };
     }
@@ -402,7 +404,7 @@ export class Composer {
       return wish;
     }
     // From what it takes to have asked, so it doesn't leave again at once.
-    return wish * Math.max(0.1, t * t * (3 - 2 * t));
+    return wish * Math.max(0.3, t * t * (3 - 2 * t));
   }
 
   private box(run: Run, depth: number, x: number, y: number, eye: Eye): Box {
@@ -612,7 +614,7 @@ export class Composer {
    */
   private rise(eye: Eye): boolean {
     if (this.here >= this.rules.most) return false;
-    if (this.runs.some((run) => run.on && run.middle && run.clear > 0.5 && run.depth > run.gone && run.depth < FOCUS)) return false;
+    if (this.runs.some((run) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS)) return false;
     const { sizes } = this.rules;
     const near = this.near;
     this.near = near.filter((run) => run.on && run.clear > 0.5);
@@ -905,11 +907,11 @@ export class Composer {
       // It has to hold the middle just where nothing does.
       const { depth, x, y } = this.along(run, way, hole, eye);
       return depth > this.nearest(run) && depth < FOCUS && inMiddle(this.box(run, depth, x, y, eye)) ? run : null;
-    });
+    }, false, 0, hole < 0 ? APART : APART * 0.6);
   }
 
-  /** Tries this many of what `make` comes up with, and places the best. */
-  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false, stay = 0): boolean {
+  /** Tries this many of what `make` comes up with, and places the best; `apart` is how far from others it has to arrive. */
+  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false, stay = 0, apart = APART): boolean {
     const scrolls = "scroll" in way;
     // Beside the view it's a spare: it only has to do along the pan, and goes if the gallery scrolls instead.
     const spare = !scrolls;
@@ -935,10 +937,10 @@ export class Composer {
       if (!run) continue;
       if (scrolls) {
         const arrives = this.arrives(run, way.scroll, eye);
-        if (arrivals.some((a) => Math.abs(a - arrives) < APART)) continue;
+        if (arrivals.some((a) => Math.abs(a - arrives) < apart)) continue;
         // Leaving together would be arriving together on the way back.
         const leaves = -this.arrives(run, way.scroll > 0 ? -1 : 1, eye);
-        if (exits.some((a) => Math.abs(a - leaves) < (group ? APART / 2 : APART))) continue;
+        if (exits.some((a) => Math.abs(a - leaves) < (group ? APART / 2 : apart))) continue;
       }
       let cost = this.judge(run, way, samples, eye, scrolls);
       // Seen on the pan it stays: better if it doesn't come back in together with another as the gallery scrolls on.
