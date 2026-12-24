@@ -68,7 +68,13 @@ const PHONE_GAP_REM = 0.75;
 // bigger slider to touch (the stylesheet).
 const PHONE = "(max-width: 767px)";
 
-type View = { width: number; height: number; rem: number; phone: boolean; dpr: number };
+// Phones and tablets load the 1000px copy of each image (the 3000px ones came to
+// 7.3MB on a phone, which shows them ~340 pixels wide), or the 3000px one where
+// the screen shows it wider than the small copy has pixels for (`fileFor`).
+// Laptops load the 3000px files, as before.
+const TOUCH = "(hover: none), (pointer: coarse)";
+
+type View = { width: number; height: number; rem: number; phone: boolean; touch: boolean; dpr: number };
 type Place = { x: number; y: number; sx: number; sy: number };
 
 // Where every image goes in a view. Every image's box is its waterfall size
@@ -114,12 +120,17 @@ function layOut(items: Item[], mode: Mode, view: View) {
   return { boxes, places, height: Math.max(view.height, top + sheetHeight + bottom) };
 }
 
+/** The file an image shows: its box is its waterfall size in both views, so changing view never changes the file. */
+const fileFor = (item: Item, width: number, view: View) =>
+  `/${view.touch && width * view.dpr <= item.smallWidth ? item.smallUrl : item.url}`;
+
 function measure(main: HTMLElement, stage: HTMLElement): View {
   return {
     width: stage.clientWidth,
     height: main.clientHeight,
     rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 12,
     phone: window.matchMedia(PHONE).matches,
+    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
   };
 }
@@ -131,6 +142,7 @@ export function ResearchPage() {
     height: window.innerHeight,
     rem: 12,
     phone: window.matchMedia(PHONE).matches,
+    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
   }));
   const mainRef = React.useRef<HTMLElement>(null);
@@ -153,6 +165,7 @@ export function ResearchPage() {
         prev.height === next.height &&
         prev.rem === next.rem &&
         prev.phone === next.phone &&
+        prev.touch === next.touch &&
         prev.dpr === next.dpr
           ? prev
           : next
@@ -223,7 +236,7 @@ export function ResearchPage() {
             <img
               key={item.url}
               className={styles.image}
-              src={`/${item.url}`}
+              src={fileFor(item, box.width, view)}
               width={item.width}
               height={item.height}
               style={{
