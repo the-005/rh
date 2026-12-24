@@ -393,11 +393,7 @@ export class Composer {
       this.here++;
       this.arrived = now;
       // It waited, and is well inside by now: it comes up gently.
-      if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) {
-        run.rose = { at: now, over: 380 };
-        // It's clearly seen an eighth of a second later: the next one's turn is counted from there.
-        this.arrived = now + 125;
-      }
+      if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) run.rose = { at: now, over: 380 };
     }
     if (!run.rose) return wish;
     const t = (now - run.rose.at) / run.rose.over;
