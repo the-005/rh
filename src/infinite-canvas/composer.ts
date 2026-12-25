@@ -309,12 +309,15 @@ const SCROLLED = 6;
 const GROWS = 200;
 /** …by one that's grown to this share of what carries a view by then (Rules.carries), or, if none fits, to the next. */
 const GROWN = [1.3, 1, 0.7];
-/** Two images are of about one size when neither covers this many times what the other does… */
+/** Two images are of about one size when neither covers this many times what the other does, when both carry a view
+ *  (Rules.carries), or when both are small, whatever their sizes… */
 const ALIKE = 2.8;
+/** …under this share of Rules.anchor: 13% of the screen's height on a laptop, 10% on a phone. */
+const TINY = 0.65;
 /** …and side by side when less than this lies between them, in halves of the screen's height. */
-const NEXT_TO = 1.1;
+const NEXT_TO = 1.3;
 /** One never makes three of those for longer than this many looks (LOOK). */
-const CROWDS = 4;
+const CROWDS = 2;
 /** A side covered less than this, as a share of the screen, is empty. */
 const BARE = 0.005;
 /** An image that will be in sight this much further on needs its picture by now: at the top speed that's 0.3 seconds. */
@@ -1671,8 +1674,9 @@ export class Composer {
         const ratio = (box.w * box.h) / (o.w * o.h);
         if (
           rules.carries &&
-          ratio < ALIKE &&
-          ratio > 1 / ALIKE &&
+          ((ratio < ALIKE && ratio > 1 / ALIKE) ||
+            Math.max(box.h, o.h) < TINY * rules.anchor ||
+            Math.min(box.h, o.h) > rules.carries) &&
           Math.max(gapX * eye.halfX, gapY * eye.halfY) < NEXT_TO * eye.halfY
         )
           alike++;
