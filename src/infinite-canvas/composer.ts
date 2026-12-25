@@ -191,8 +191,8 @@ const TURN_MS = 280;
 /** Slower than this through depth (units a millisecond) it as good as rests: a brisk scroll is 0.3. */
 const SLOW = 0.06;
 /** With nothing in the middle for this long, one comes up there, over this long. */
-const RISES_AFTER_MS = 620;
-const RISES_MS = 520;
+const RISES_AFTER_MS = 520;
+const RISES_MS = 420;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
 const ASKS = 0.2;
 /** …and with its turn it's at once this strong: a quarter counts as clearly seen. */
@@ -285,6 +285,8 @@ export class Composer {
   private restsSince: number | null = null;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
+  /** One missed its turn: what's just ahead is composed again, without it. */
+  private missed = false;
   private time = 0;
   private began: number | null = null;
   private nextId = 1;
@@ -429,6 +431,7 @@ export class Composer {
     // scrolls it can also come out of the fog, or from the camera; in a pan it can only come over the edge.)
     if (!starting && !run.rose && run.inside && !inFog && (!scrolls || run.depth > run.whole * 1.15)) {
       run.out = true;
+      this.missed = true;
       return FAINT;
     }
     if (full) return FAINT;
@@ -614,6 +617,10 @@ export class Composer {
       else this.panned(eye);
     }
     this.reshaped(eye);
+    if (this.missed && pans === 0) {
+      this.missed = false;
+      this.done = { down: this.scroll, up: -this.scroll };
+    }
     if (!this.spares || pans > 0) this.restedAt = this.scroll;
     if (this.spares && Math.abs(this.scroll - this.restedAt) > SCROLLED) this.dropSpares();
     this.gather(eye);
