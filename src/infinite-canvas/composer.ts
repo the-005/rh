@@ -153,6 +153,8 @@ export type Rules = {
   outward: number;
   /** Clear space around each image, as a share of the screen's height. */
   air: number;
+  /** A view covers at least this share of the screen (0: it may be emptier). */
+  covers: number;
   /** A view of one or two images holds one at least this tall, or a third comes in: two small ones looked thin (0: it may be thin). */
   carries: number;
   /** One may pass behind another this many times as deep (0: never), with at most this share of it hidden. */
@@ -194,6 +196,7 @@ export const LAPTOP: Rules = {
   outward: 1.8,
   air: 0.025,
   carries: 0,
+  covers: 0,
   behind: 0,
   hides: 0,
   tall: false,
@@ -222,6 +225,7 @@ export const PHONE: Rules = {
   outward: 0.8,
   air: 0.016,
   carries: 0,
+  covers: 0,
   behind: 0,
   hides: 0,
   tall: true,
@@ -232,7 +236,7 @@ export const PHONE: Rules = {
  * may pass behind another, and two small ones are never all there is (it looked
  * thin). They're seen from farther off, too (seeTo).
  */
-const farther = (rules: Rules, small: { from: number; to: number }, carries: number): Rules => ({
+const farther = (rules: Rules, small: { from: number; to: number }, carries: number, covers: number): Rules => ({
   ...rules,
   between: [
     { images: 2.4, share: 0.5, from: 300, to: 600 },
@@ -240,14 +244,15 @@ const farther = (rules: Rules, small: { from: number; to: number }, carries: num
   ],
   sizes: { ...rules.sizes, small: { ...rules.sizes.small, ...small } },
   carries,
+  covers,
   behind: 1.35,
   hides: 0.35,
 });
-const LAPTOP_FARTHER = farther(LAPTOP, { from: 0.065, to: 0.1 }, 0.28);
-const PHONE_FARTHER = farther(PHONE, { from: 0.065, to: 0.09 }, 0.2);
+const LAPTOP_FARTHER = farther(LAPTOP, { from: 0.065, to: 0.1 }, 0.28, 0.13);
+const PHONE_FARTHER = farther(PHONE, { from: 0.065, to: 0.09 }, 0.2, 0.14);
 
 /** Where the fog lies in this look (seeTo). */
-export const fogOf = (look: Kind) => (look === "site" ? { near: 325, far: 405 } : { near: 650, far: 790 });
+export const fogOf = (look: Kind) => (look === "site" ? { near: 325, far: 405 } : { near: 560, far: 680 });
 
 /** The rules for this look, on a screen that's taller than it's wide or not. */
 export function rulesFor(look: Kind, tall: boolean): Rules {
@@ -295,10 +300,12 @@ const SIDES = [
 ];
 /** Scrolled further than this since it rested, the spares go. */
 const SCROLLED = 6;
-/** This much further on a view needs one that has grown… */
-const GROWS = 120;
-/** …to this share of what carries a view (Rules.carries). */
-const GROWN = 0.75;
+/** This much further on a view should be well covered, on both sides of the middle… */
+const GROWS = 200;
+/** …by one that's grown to this share of what carries a view by then (Rules.carries), or, if none fits, to this. */
+const GROWN = [0.9, 0.6];
+/** A side covered less than this, as a share of the screen, is empty. */
+const BARE = 0.005;
 /** An image that will be in sight this much further on needs its picture by now: at the top speed that's 0.3 seconds. */
 const SOON = [0, 40, 80, 120, 160];
 /** How many it tries for each place. */
@@ -773,6 +780,20 @@ export class Composer {
     return { at, boxes, n, moving, want: s, middle, large, smallest, tallest, solid, outer, thirds };
   }
 
+  /** How much of the screen is covered, left and right of the middle (above and below it on a phone). */
+  private halves(sample: Sample, eye: Eye): [number, number] {
+    const tall = eye.halfY > eye.halfX;
+    const share: [number, number] = [0, 0];
+    for (const { box, close } of sample.boxes) {
+      if (close * FOCUS < 1) continue;
+      const [at, half, off, wide] = tall ? [-box.y, box.h, box.x, box.w] : [box.x, box.w, box.y, box.h];
+      const across = Math.max(0, Math.min(1, off + wide) - Math.max(-1, off - wide)) / 4;
+      share[0] += across * Math.max(0, Math.min(0, at + half) - Math.max(-1, at - half));
+      share[1] += across * Math.max(0, Math.min(1, at + half) - Math.max(0, at - half));
+    }
+    return share;
+  }
+
   /** Of all the images there are, those that could come into sight within what's composed ahead. */
   private gather(eye: Eye) {
     // As far as a scene's images may be placed (gatherings): beyond that, what came next didn't know of them.
@@ -1078,12 +1099,18 @@ export class Composer {
     for (let n = 1; n <= HOLES && hole < 0; n++)
       if (!this.sample(way, first.at + n * STEP, eye).middle) hole = first.at + n * STEP;
     if (hole >= 0 && first.moving < this.rules.most && this.add(way, at, eye, true, hole)) return;
-    // Three small ones look as empty as two (the owner, 25 Dec: "it was empty"). Out of the fog every image is small, so
-    // one that will have grown by the time the last large one is gone has to set out now.
-    const { carries } = this.rules;
+    // Where the owner stopped and marked the view as off (25 Dec), under a tenth of the screen was covered, or nothing
+    // stood on one side of the middle. Out of the fog every image is small, so what a view needs has to set out in time.
+    const { carries, covers } = this.rules;
     const later = first.at + GROWS;
-    if (carries && first.moving < this.rules.most && this.sample(way, later, eye).tallest < GROWN * carries)
-      if (this.add(way, at, eye, false, -1, later)) return;
+    if (carries && first.moving < this.rules.most) {
+      const [one, other] = this.halves(this.sample(way, later, eye), eye);
+      const side = one < BARE ? -1 : other < BARE ? 1 : 0;
+      const thin = one + other < covers;
+      if (thin || side)
+        for (const grown of thin ? GROWN : GROWN.slice(1))
+          if (this.add(way, at, eye, false, -1, { at: later, side, h: grown * carries })) return;
+    }
     if (short > 0.5 || (n < 3 && first.tallest < carries)) this.add(way, at, eye, false);
   }
 
@@ -1330,8 +1357,15 @@ export class Composer {
     );
   }
 
-  /** Tries many images that would come into sight there, and places the best: at `hole` it has to hold the middle, at `grown` to be of some size. */
-  private add(way: Way, at: number, eye: Eye, middle: boolean, hole = -1, grown = -1): boolean {
+  /** Tries many images that would come into sight there, and places the best: at `hole` it has to hold the middle, and by `grown.at` to have grown to that size, on that side. */
+  private add(
+    way: Way,
+    at: number,
+    eye: Eye,
+    middle: boolean,
+    hole = -1,
+    grown?: { at: number; side: number; h: number }
+  ): boolean {
     const scrolls = "scroll" in way;
     const from = scrolls || !middle ? at : Math.max(0, at - 120);
     return this.best(
@@ -1341,16 +1375,13 @@ export class Composer {
       hole < 0 ? TRIES : 2 * TRIES,
       (noLarge) => {
         const run = this.invent(way, at, eye, noLarge, middle);
-        if (run && grown >= 0) {
-          const { depth, x, y } = this.along(run, way, grown, eye);
+        if (run && grown) {
+          const { depth, x, y } = this.along(run, way, grown.at, eye);
           const box = this.box(run, depth, x, y, eye);
-          return depth > this.nearest(run) &&
-            depth < FOCUS &&
-            box.h >= GROWN * this.rules.carries &&
-            Math.abs(box.x) < 0.95 &&
-            Math.abs(box.y) < 0.95
-            ? run
-            : null;
+          const place = eye.halfY > eye.halfX ? -box.y : box.x;
+          if (depth < this.nearest(run) || depth > FOCUS || box.h < grown.h) return null;
+          if (Math.abs(box.x) > 0.95 || Math.abs(box.y) > 0.95 || place * grown.side < (grown.side ? 0.12 : 0)) return null;
+          return run;
         }
         if (!run || hole < 0) return run;
         // It has to hold the middle just where nothing does.
