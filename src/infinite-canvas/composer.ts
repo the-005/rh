@@ -117,6 +117,8 @@ export type Rules = {
   large: number;
   /** A view always holds one at least this tall. */
   anchor: number;
+  /** How much it's worth to have one by the left or right edge, where none is. */
+  outward: number;
   /** Clear space around each image, as a share of the screen's height. */
   air: number;
 };
@@ -142,6 +144,7 @@ export const LAPTOP: Rules = {
   widest: 0.52,
   large: 0.36,
   anchor: 0.2,
+  outward: 1.8,
   air: 0.025,
 };
 
@@ -165,6 +168,7 @@ export const PHONE: Rules = {
   widest: 0.86,
   large: 0.26,
   anchor: 0.16,
+  outward: 0.8,
   air: 0.016,
 };
 
@@ -208,6 +212,8 @@ const SCROLLED = 6;
 const TRIES = 110;
 /** …and the best few of them get a closer look. */
 const KEEPS = 6;
+/** This far out an image stands by the screen's edge (at 1). */
+const OUTER = 0.7;
 /** What it remembers of the images it placed, so the next ones differ. */
 const REMEMBERS = 16;
 /** Pictures shown in the last so many images don't come again. */
@@ -235,6 +241,8 @@ type Sample = {
   tallest: number;
   /** Whether one of them is solid, not half in the fog. */
   solid: boolean;
+  /** Whether one stands by the left or the right edge. */
+  outer: boolean;
   /** How many stand in each third across (down, on a phone). */
   thirds: [number, number, number];
 };
@@ -356,7 +364,7 @@ export class Composer {
       run.inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
       run.middle = inMiddle(box);
       // Back in the fog it can come out of it again.
-      if (run.depth > SOLID) run.out = false;
+      if (run.depth > FOCUS) run.out = false;
       if (run.out) continue;
       shown.push({ run, box });
     }
@@ -375,7 +383,7 @@ export class Composer {
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
       run.clear = clear;
-      if (clear < 0.1 && run.here && run.depth < SOLID) run.out = true;
+      if (clear < 0.1 && run.here && run.depth < (resting ? FOCUS : SOLID)) run.out = true;
     }
   }
 
@@ -405,11 +413,13 @@ export class Composer {
     const starting = now - (this.began ?? now) < 300;
     const full = !starting && this.here >= this.rules.most;
     // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
-    const inFog = run.depth > SOLID;
+    const scrolls = this.restsSince === null;
+    const inFog = scrolls && run.depth > SOLID;
     const slowly = inFog || run.rose !== undefined;
     if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
-    // It didn't have its turn over the edge and is inside by now: it stays out for this pass.
-    if (!starting && !run.rose && run.inside && !inFog && run.depth > run.whole * 1.15) {
+    // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (While the gallery
+    // scrolls it can also come out of the fog, or from the camera; in a pan it can only come over the edge.)
+    if (!starting && !run.rose && run.inside && !inFog && (!scrolls || run.depth > run.whole * 1.15)) {
       run.out = true;
       return FAINT;
     }
@@ -537,6 +547,7 @@ export class Composer {
     let smallest = 9;
     let tallest = 0;
     let solid = false;
+    let outer = false;
     const thirds: [number, number, number] = [0, 0, 0];
     const tall = eye.halfY > eye.halfX;
     let n = 0;
@@ -554,13 +565,14 @@ export class Composer {
       n++;
       if (depth < SOLID) solid = true;
       thirds[thirdOf(tall ? -box.y : box.x)]++;
+      if (Math.abs(box.x) > OUTER) outer = true;
       if (inMiddle(box)) middle = true;
       if (box.h > this.rules.large) large = true;
       smallest = Math.min(smallest, box.h);
       tallest = Math.max(tallest, box.h);
     }
     const s = "scroll" in way ? this.want(this.scroll + way.scroll * at, eye.x, eye.y) : this.want(this.scroll, eye.x + way.x * at, eye.y + way.y * at);
-    return { at, boxes, n, moving, want: s, middle, large, smallest, tallest, solid, thirds };
+    return { at, boxes, n, moving, want: s, middle, large, smallest, tallest, solid, outer, thirds };
   }
 
   /** Of all the images there are, those that could come into sight within what's composed ahead. */
@@ -1061,7 +1073,9 @@ export class Composer {
       // Somewhere along its stay it stands at this place on the screen.
       const deep = this.between(this.nearest(run) * 1.05, 400);
       const reach = middle ? 0.45 : 1.05;
-      run.x = eye.x + this.between(-reach, reach) * deep * eye.halfX;
+      // One in four stands by an edge there.
+      const out = !middle && this.random() < 0.25 ? (this.random() < 0.5 ? -1 : 1) * this.between(OUTER, 1) : this.between(-reach, reach);
+      run.x = eye.x + out * deep * eye.halfX;
       run.y = eye.y + this.between(-reach, reach) * deep * eye.halfY;
       const away = this.away(run, eye) === way.scroll > 0;
       if (away) {
@@ -1154,6 +1168,7 @@ export class Composer {
       // One of them at least is solid, and not all of them tiny.
       if (!sample.solid) cost += depth < SOLID ? -1.1 : 0.5;
       if (big < rules.anchor) cost += 0.6;
+      if (!sample.outer && Math.abs(box.x) > OUTER) cost -= rules.outward;
       // Spread over the screen, not all in one third of it.
       const here = thirdOf(tall ? -box.y : box.x);
       cost += 0.3 * (3 * sample.thirds[here] - sample.n) * (sample.n > 1 ? 1 : 0.5);
