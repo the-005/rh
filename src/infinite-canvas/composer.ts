@@ -633,7 +633,9 @@ export class Composer {
       this.missed = true;
       return 0;
     }
-    if (!view.starting && this.waits(this.time, run)) return 0;
+    // Dragged in over the edge it comes with the drag: held back, it came up in the middle of the window.
+    const slidesIn = this.panning && !run.inside;
+    if (!view.starting && !slidesIn && this.waits(this.time, run)) return 0;
     run.came = this.time;
     this.comes(run, strength);
     return 0;
