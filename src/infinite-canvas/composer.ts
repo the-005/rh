@@ -56,6 +56,8 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** When it last stood behind another that slid over it. */
+  gaveWay?: number;
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
   fills?: boolean;
 };
@@ -112,7 +114,15 @@ export type Rules = {
   between: Rules["stretches"];
   /** Never more than this many. */
   most: number;
-  sizes: Record<Size, { from: number; to: number; /** How tall it may get as it passes, and how tall one comes in from the camera. */ top: number; enter: number }>;
+  sizes: Record<
+    Size,
+    {
+      from: number;
+      to: number /** How tall it may get as it passes, and how tall one comes in from the camera. */;
+      top: number;
+      enter: number;
+    }
+  >;
   /** No image gets wider than this share of the screen. */
   widest: number;
   /** A large one is this much of the screen's height or more. */
@@ -201,6 +211,8 @@ const ASKS = 0.2;
 const SEEN = 0.26;
 /** Over the edge it waits fainter than that, and so does one that finds the view full. */
 const FAINT = 0.08;
+/** One that made way for another comes back once it has been clear of it for so long: at once, it blinked. */
+const BACK_AFTER_MS = 400;
 /** Panned further than this, what lies ahead is composed anew. */
 const PANNED = 14;
 /** To each side it composes this far. */
@@ -374,6 +386,7 @@ export class Composer {
         run.here = false;
         run.out = false;
         run.rose = undefined;
+        run.gaveWay = undefined;
         continue;
       }
       if (run.here) this.here++;
@@ -400,6 +413,7 @@ export class Composer {
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
       run.clear = clear;
+      if (clear < 0.5 && (run.here || run.gaveWay !== undefined)) run.gaveWay = now;
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
     const filled = shown.some(({ run }) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS);
@@ -432,6 +446,7 @@ export class Composer {
       }
       return strength;
     }
+    if (run.gaveWay !== undefined && now - run.gaveWay < BACK_AFTER_MS) return Math.min(strength, FAINT);
     const starting = now - (this.began ?? now) < 300;
     const full = this.here >= this.rules.most;
     // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
@@ -513,7 +528,9 @@ export class Composer {
   /** At the heart of a stretch, a scene of about as many images as it holds (scenes.ts); not one of the last few. */
   private heart(at: number, images: number): Gathering | null {
     if (this.kind !== "site") return null;
-    const fit = this.scenes().flatMap((spots, i) => (Math.abs(spots.length - images) <= 1.3 && !this.last.includes(i) ? [i] : []));
+    const fit = this.scenes().flatMap((spots, i) =>
+      Math.abs(spots.length - images) <= 1.3 && !this.last.includes(i) ? [i] : []
+    );
     if (!fit.length) return null;
     const pick = fit[Math.floor(this.random() * fit.length)];
     this.last.push(pick);
@@ -595,7 +612,10 @@ export class Composer {
       smallest = Math.min(smallest, box.h);
       tallest = Math.max(tallest, box.h);
     }
-    const s = "scroll" in way ? this.want(this.scroll + way.scroll * at, eye.x, eye.y) : this.want(this.scroll, eye.x + way.x * at, eye.y + way.y * at);
+    const s =
+      "scroll" in way
+        ? this.want(this.scroll + way.scroll * at, eye.x, eye.y)
+        : this.want(this.scroll, eye.x + way.x * at, eye.y + way.y * at);
     return { at, boxes, n, moving, want: s, middle, large, smallest, tallest, solid, outer, thirds };
   }
 
@@ -644,7 +664,12 @@ export class Composer {
    * Composes what lies ahead, for at most this long (milliseconds). `going` is
    * where the view is heading, so that comes first.
    */
-  compose(eye: Eye, going: { scroll: 1 | -1; x: number; y: number; still?: boolean; pace: number }, budget = 1.5, now: () => number = () => performance.now()) {
+  compose(
+    eye: Eye,
+    going: { scroll: 1 | -1; x: number; y: number; still?: boolean; pace: number },
+    budget = 1.5,
+    now: () => number = () => performance.now()
+  ) {
     const started = now();
     const over = () => now() - started > budget;
     const pans = Math.hypot(going.x, going.y);
@@ -700,15 +725,22 @@ export class Composer {
       // Fewer than it should hold, or a side with nothing on it.
       const bare = [-1, 1].filter((side) => !view.boxes.some((b) => b.box.x * side > 0.5));
       if (view.moving >= this.rules.most || (view.want - view.n < 0.5 && !bare.length)) return;
-      const added = this.best({ scroll: 1 }, 0, eye, 90, () => {
-        const picture = this.pickFor(undefined);
-        if (picture < 0) return null;
-        const x = bare.length ? bare[0] * this.between(0.6, 0.95) : this.between(-0.95, 0.95);
-        const spot = { x, y: this.between(-0.9, 0.9), h: this.between(this.rules.anchor * 0.6, this.rules.large) };
-        // Where the old window didn't reach: there it may come up on the spot.
-        const run = this.standing({ scroll: 1 }, 0, eye, spot, this.between(150, SOLID), picture, true);
-        return run && this.shows(run, run.depth, old) ? null : run;
-      }, true);
+      const added = this.best(
+        { scroll: 1 },
+        0,
+        eye,
+        90,
+        () => {
+          const picture = this.pickFor(undefined);
+          if (picture < 0) return null;
+          const x = bare.length ? bare[0] * this.between(0.6, 0.95) : this.between(-0.95, 0.95);
+          const spot = { x, y: this.between(-0.9, 0.9), h: this.between(this.rules.anchor * 0.6, this.rules.large) };
+          // Where the old window didn't reach: there it may come up on the spot.
+          const run = this.standing({ scroll: 1 }, 0, eye, spot, this.between(150, SOLID), picture, true);
+          return run && this.shows(run, run.depth, old) ? null : run;
+        },
+        true
+      );
       if (!added) return;
     }
   }
@@ -735,7 +767,11 @@ export class Composer {
         if (picture < 0) return null;
         // Beside the one that's there, or in the middle.
         const reach = this.alone ? 0.7 : 0.36;
-        const spot = { x: this.between(-reach, reach), y: this.between(-reach, reach), h: this.between(sizes.small.from, sizes.medium.to) };
+        const spot = {
+          x: this.between(-reach, reach),
+          y: this.between(-reach, reach),
+          h: this.between(sizes.small.from, sizes.medium.to),
+        };
         return this.standing({ scroll: 1 }, 0, eye, spot, this.between(SOLID - 70, SOLID - 10), picture, true);
       },
       true,
@@ -807,7 +843,8 @@ export class Composer {
     const short = first.want - n;
     // Nothing in the middle soon, now or a little later: one that holds it. Or fewer than it should hold: one more.
     let hole = first.middle ? -1 : first.at;
-    for (let n = 1; n <= HOLES && hole < 0; n++) if (!this.sample(way, first.at + n * STEP, eye).middle) hole = first.at + n * STEP;
+    for (let n = 1; n <= HOLES && hole < 0; n++)
+      if (!this.sample(way, first.at + n * STEP, eye).middle) hole = first.at + n * STEP;
     if (hole >= 0 && first.moving < this.rules.most && this.add(way, at, eye, true, hole)) return;
     if (short > 0.5) this.add(way, at, eye, false);
   }
@@ -832,7 +869,16 @@ export class Composer {
       if (!point) continue;
       const off = way.scroll * (point.at - from);
       if (off < 0 || off >= STEP) continue;
-      this.group = { scroll: way.scroll, at: way.scroll * this.scroll + soon + off, point, members: null, next: 0, placed: 0, tries: 0, before: null };
+      this.group = {
+        scroll: way.scroll,
+        at: way.scroll * this.scroll + soon + off,
+        point,
+        members: null,
+        next: 0,
+        placed: 0,
+        tries: 0,
+        before: null,
+      };
       return;
     }
   }
@@ -882,7 +928,8 @@ export class Composer {
     this.shown = before.shown;
     this.memory = before.memory;
     this.thirds = before.thirds;
-    if (this.kind !== "site") group.point.pick = Math.floor(this.random() * (this.kind === "b" ? this.scenes().length : FAMILIES.length));
+    if (this.kind !== "site")
+      group.point.pick = Math.floor(this.random() * (this.kind === "b" ? this.scenes().length : FAMILIES.length));
     group.point.flipX = -group.point.flipX;
     if (group.tries % 2) group.point.flipY = -group.point.flipY;
     group.members = null;
@@ -890,14 +937,42 @@ export class Composer {
   }
 
   /** An image that stands at this place on the screen, this deep, once the view has gone this far. */
-  private standing(way: { scroll: 1 | -1 }, at: number, eye: Eye, spot: { x: number; y: number; h: number }, depth: number, picture: number, inSight = false): Run | null {
+  private standing(
+    way: { scroll: 1 | -1 },
+    at: number,
+    eye: Eye,
+    spot: { x: number; y: number; h: number },
+    depth: number,
+    picture: number,
+    inSight = false
+  ): Run | null {
     const { rules } = this;
     const { aspect } = this.shapes[picture];
     const height = spot.h * 2 * depth * eye.halfY;
     const width = height * aspect;
     if (width > rules.widest * 2 * depth * eye.halfX) return null;
     const size: Size = spot.h > rules.large * 0.9 ? "large" : spot.h > rules.anchor ? "medium" : "small";
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, out: false, on: false, inside: false, middle: false, spare: false };
+    const run: Run = {
+      id: 0,
+      key: "",
+      x: 0,
+      y: 0,
+      depth,
+      height,
+      width,
+      picture,
+      gone: 0,
+      whole: 0,
+      seen: false,
+      size,
+      clear: 1,
+      here: false,
+      out: false,
+      on: false,
+      inside: false,
+      middle: false,
+      spare: false,
+    };
     const top = Math.max(rules.sizes[size].top, Math.min(rules.sizes.large.top, spot.h * 1.3));
     const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * Math.min(1, rules.widest * 1.15)));
     const over = size === "large" ? 0.08 : 0.16;
@@ -934,7 +1009,11 @@ export class Composer {
     for (const side of [1, -1]) {
       let depth = this.between(from, to);
       spots
-        .map((spot, i) => ({ i, side: (tall ? spot.y : spot.x) >= 0 ? 1 : -1, out: Math.hypot(spot.x * eye.halfX, spot.y * eye.halfY) }))
+        .map((spot, i) => ({
+          i,
+          side: (tall ? spot.y : spot.x) >= 0 ? 1 : -1,
+          out: Math.hypot(spot.x * eye.halfX, spot.y * eye.halfY),
+        }))
         .filter((spot) => spot.side === side)
         .sort((a, b) => b.out - a.out)
         .forEach(({ i }) => {
@@ -1016,17 +1095,36 @@ export class Composer {
   private add(way: Way, at: number, eye: Eye, middle: boolean, hole = -1): boolean {
     const scrolls = "scroll" in way;
     const from = scrolls || !middle ? at : Math.max(0, at - 120);
-    return this.best(way, from, eye, hole < 0 ? TRIES : 2 * TRIES, (noLarge) => {
-      const run = this.invent(way, at, eye, noLarge, middle);
-      if (!run || hole < 0) return run;
-      // It has to hold the middle just where nothing does.
-      const { depth, x, y } = this.along(run, way, hole, eye);
-      return depth > this.nearest(run) && depth < FOCUS && inMiddle(this.box(run, depth, x, y, eye)) ? run : null;
-    }, false, 0, hole < 0 ? APART : APART * 0.6);
+    return this.best(
+      way,
+      from,
+      eye,
+      hole < 0 ? TRIES : 2 * TRIES,
+      (noLarge) => {
+        const run = this.invent(way, at, eye, noLarge, middle);
+        if (!run || hole < 0) return run;
+        // It has to hold the middle just where nothing does.
+        const { depth, x, y } = this.along(run, way, hole, eye);
+        return depth > this.nearest(run) && depth < FOCUS && inMiddle(this.box(run, depth, x, y, eye)) ? run : null;
+      },
+      false,
+      0,
+      hole < 0 ? APART : APART * 0.6
+    );
   }
 
   /** Tries this many of what `make` comes up with, and places the best; `apart` is how far from others it has to arrive. */
-  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false, stay = 0, apart = APART, trail: Run[] = []): boolean {
+  private best(
+    way: Way,
+    from: number,
+    eye: Eye,
+    tries: number,
+    make: (noLarge: boolean) => Run | null,
+    group = false,
+    stay = 0,
+    apart = APART,
+    trail: Run[] = []
+  ): boolean {
     const scrolls = "scroll" in way;
     // Beside the view it's a spare: it only has to do along the pan, and goes if the gallery scrolls instead.
     const spare = !scrolls;
@@ -1110,11 +1208,14 @@ export class Composer {
       for (let depth = from; depth < LOST + 12; depth += 7) {
         const deep = same ? other.depth + depth - run.depth : other.depth + run.depth - depth;
         if (deep < this.nearest(other) * 0.92 || deep > LOST + 12) continue;
-        if (Math.abs((run.x - eye.x) / depth - (other.x - eye.x) / deep) > run.width / 2 / depth + other.width / 2 / deep) continue;
-        if (Math.abs((run.y - eye.y) / depth - (other.y - eye.y) / deep) > run.height / 2 / depth + other.height / 2 / deep) continue;
+        if (Math.abs((run.x - eye.x) / depth - (other.x - eye.x) / deep) > run.width / 2 / depth + other.width / 2 / deep)
+          continue;
+        if (Math.abs((run.y - eye.y) / depth - (other.y - eye.y) / deep) > run.height / 2 / depth + other.height / 2 / deep)
+          continue;
         const u = (run.x - eye.x) / depth / eye.halfX;
         const v = (run.y - eye.y) / depth / eye.halfY;
-        if (Math.abs(u) - run.width / 2 / depth / eye.halfX < 1 && Math.abs(v) - run.height / 2 / depth / eye.halfY < 1) return false;
+        if (Math.abs(u) - run.width / 2 / depth / eye.halfX < 1 && Math.abs(v) - run.height / 2 / depth / eye.halfY < 1)
+          return false;
       }
     }
     return true;
@@ -1131,7 +1232,27 @@ export class Composer {
     const { aspect } = this.shapes[picture];
     const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
     const width = height * aspect;
-    const run: Run = { id: 0, key: "", x: 0, y: 0, depth: 0, height, width, picture, gone: 0, whole: 0, seen: false, size, clear: 1, here: false, out: false, on: false, inside: false, middle: false, spare: false };
+    const run: Run = {
+      id: 0,
+      key: "",
+      x: 0,
+      y: 0,
+      depth: 0,
+      height,
+      width,
+      picture,
+      gone: 0,
+      whole: 0,
+      seen: false,
+      size,
+      clear: 1,
+      here: false,
+      out: false,
+      on: false,
+      inside: false,
+      middle: false,
+      spare: false,
+    };
     const limit = (top: number) => {
       // At rest it's there or it isn't, halfway between the two (scene.tsx, nearStrength).
       const nearest = Math.max(height / (2 * eye.halfY * top), width / (2 * eye.halfX * rules.widest));
@@ -1146,7 +1267,8 @@ export class Composer {
       const deep = this.between(this.nearest(run) * 1.05, 400);
       const reach = middle ? 0.45 : 1.05;
       // One in four stands by an edge there.
-      const out = !middle && this.random() < 0.25 ? (this.random() < 0.5 ? -1 : 1) * this.between(OUTER, 1) : this.between(-reach, reach);
+      const out =
+        !middle && this.random() < 0.25 ? (this.random() < 0.5 ? -1 : 1) * this.between(OUTER, 1) : this.between(-reach, reach);
       run.x = eye.x + out * deep * eye.halfX;
       run.y = eye.y + this.between(-reach, reach) * deep * eye.halfY;
       const away = this.away(run, eye) === way.scroll > 0;
@@ -1314,7 +1436,8 @@ export class Composer {
     const { near } = this;
     this.near = kept.filter((run) => run.depth > -LOST && run.depth < 2 * LOST);
     for (const run of lined) {
-      if (Math.abs(run.depth) > LOST + AHEAD || this.enters(run, eye) > ARRIVED || this.crowds(run, eye) || !this.clear(run, eye)) continue;
+      if (Math.abs(run.depth) > LOST + AHEAD || this.enters(run, eye) > ARRIVED || this.crowds(run, eye) || !this.clear(run, eye))
+        continue;
       this.near.push(run);
       kept.push(run);
     }

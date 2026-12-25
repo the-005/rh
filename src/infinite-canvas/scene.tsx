@@ -222,7 +222,7 @@ const passing = (depth: number, gone: number, whole: number, rest: number, speed
   const nearest = (gone + whole) / 2;
   const half = Math.min((whole - gone) / 2, 4 + 70 * speed);
   const from = nearest - half;
-  const t = clamp((depth - from) / (Math.max(2 * half, (speed * NEAR_PASS_MS) / 2)), 0, 1);
+  const t = clamp((depth - from) / Math.max(2 * half, (speed * NEAR_PASS_MS) / 2), 0, 1);
   return lerp(t * t * (3 - 2 * t), depth > nearest ? 1 : 0, rest);
 };
 
@@ -573,7 +573,8 @@ function MediaPlane({
       const cam = cameraGridRef.current;
       const camera = _state.camera as THREE.PerspectiveCamera;
       const z = depthNow();
-      const reach = z * Math.tan((camera.fov * Math.PI) / 360) + (placed ? Math.max(placed.width, placed.height) / 2 : tuning.maxSize);
+      const reach =
+        z * Math.tan((camera.fov * Math.PI) / 360) + (placed ? Math.max(placed.width, placed.height) / 2 : tuning.maxSize);
       const near =
         (placed !== undefined || inReach(chunkCx - cam.cx, chunkCy - cam.cy, cam.reach)) &&
         z < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY);
@@ -583,7 +584,8 @@ function MediaPlane({
       else if (near && !AS_BEFORE) wantSoon(media);
     }
     if (sharper && !sharpRef.current && state.readyFor === media) wantSoon(largeOf(sharper));
-    if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media) material.map = sharpRef.current;
+    if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media)
+      material.map = sharpRef.current;
     if (!material || !mesh) return;
     // Tell a waiting project page the swap is on screen: this plane's texture is
     // the override's, loaded and bound.
@@ -729,7 +731,8 @@ function MediaPlane({
     if (late < 1) state.since += cam.frameMs;
     const byDepth = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late);
     // The composer's step back where another slides over them, and stay out for a pass they missed (composer.ts).
-    const naturalTarget = !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
+    const naturalTarget =
+      !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -752,7 +755,8 @@ function MediaPlane({
       const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
       // Making way for one that slides over it, it goes at once.
-      if (placed && placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
+      if (placed && placed.clear < state.opacity)
+        state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge.
       if ((!hovered || HOVER_FADES || placed) && absDepth < (placed ? placed.whole : depthFadeNear))
@@ -760,7 +764,8 @@ function MediaPlane({
     }
 
     // They come into sight one after another.
-    if (placed && composer && !hidden && !isDimmedPlane(regKey)) state.opacity = composer.show(placed, state.opacity, naturalTarget);
+    if (placed && composer && !hidden && !isDimmedPlane(regKey))
+      state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
@@ -1856,14 +1861,25 @@ function SceneController({
         const { rest, pace } = cameraGridRef.current;
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
         const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
-        composer.compose(eye, {
-          scroll: cameraGridRef.current.down ? 1 : -1,
-          x: sideways ? s.velocity.x : 0,
-          y: sideways ? s.velocity.y : 0,
-          still: Math.abs(depthStep) < 0.001,
-          pace,
-        });
+        composer.look(
+          { ...eye, x: camera.position.x, y: camera.position.y },
+          now,
+          rest > 0.1,
+          hovered,
+          sideways && pace < PANS_BELOW
+        );
+        composer.compose(
+          eye,
+          {
+            scroll: cameraGridRef.current.down ? 1 : -1,
+            x: sideways ? s.velocity.x : 0,
+            y: sideways ? s.velocity.y : 0,
+            still: Math.abs(depthStep) < 0.001,
+            pace,
+            // By the frame's length, 1.5ms of a 120Hz one: with slow frames it fell behind, and the middle was empty.
+          },
+          Math.min(6, 0.18 * dt)
+        );
       }
       const shown = placedRef.current;
       if (now - shown.at > PLACE_EVERY_MS) {
