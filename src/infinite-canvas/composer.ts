@@ -307,8 +307,14 @@ const SIDES = [
 const SCROLLED = 6;
 /** This much further on a view should be well covered, on both sides of the middle… */
 const GROWS = 200;
-/** …by one that's grown to this share of what carries a view by then (Rules.carries), or, if none fits, to this. */
-const GROWN = [0.9, 0.6];
+/** …by one that's grown to this share of what carries a view by then (Rules.carries), or, if none fits, to the next. */
+const GROWN = [1.3, 1, 0.7];
+/** Two images are of about one size when neither covers this many times what the other does… */
+const ALIKE = 2.8;
+/** …and side by side when less than this lies between them, in halves of the screen's height. */
+const NEXT_TO = 1.1;
+/** One never makes three of those for longer than this many looks (LOOK). */
+const CROWDS = 4;
 /** A side covered less than this, as a share of the screen, is empty. */
 const BARE = 0.005;
 /** An image that will be in sight this much further on needs its picture by now: at the top speed that's 0.3 seconds. */
@@ -1407,7 +1413,7 @@ export class Composer {
       way,
       from,
       eye,
-      hole < 0 ? TRIES : 2 * TRIES,
+      hole < 0 && !grown ? TRIES : 2 * TRIES,
       (noLarge) => {
         const run = this.invent(way, at, eye, noLarge, middle);
         if (run && grown) {
@@ -1638,6 +1644,7 @@ export class Composer {
     let bigFor = 0;
     let third = 0;
     let behind = 0;
+    let crowd = 0;
     const tall = eye.halfY > eye.halfX;
     for (const sample of samples) {
       const { depth, x, y } = this.along(run, way, sample.at, eye);
@@ -1653,6 +1660,7 @@ export class Composer {
       }
       // None covers another, with some air between; the cursor's lean moves them against each other a little (PARALLAX_AMOUNT).
       let near = 0;
+      let alike = 0;
       for (const other of sample.boxes) {
         const o = other.box;
         const lean = 3 * Math.abs(1 / depth - other.close);
@@ -1660,6 +1668,14 @@ export class Composer {
         const airY = rules.air * 2 + lean / eye.halfY;
         const gapX = Math.abs(box.x - o.x) - box.w - o.w;
         const gapY = Math.abs(box.y - o.y) - box.h - o.h;
+        const ratio = (box.w * box.h) / (o.w * o.h);
+        if (
+          rules.carries &&
+          ratio < ALIKE &&
+          ratio > 1 / ALIKE &&
+          Math.max(gapX * eye.halfX, gapY * eye.halfY) < NEXT_TO * eye.halfY
+        )
+          alike++;
         if (gapX < airX && gapY < airY) {
           // One well behind another is fine (the owner, 25 Dec), not two at about one depth: they'd move as one.
           const hidden = this.hidden(box, depth, o, 1 / other.close);
@@ -1680,6 +1696,11 @@ export class Composer {
       const beyond = n - sample.want;
       cost += beyond > 0.6 ? ((beyond - 0.2) ** 2 * 7) / sample.want : -0.25;
       cost += near;
+      // Three of about one size side by side, large or small, looked the same everywhere (the owner, 25 Dec).
+      if (alike) {
+        cost += alike > 1 ? 6 : 0.8;
+        if (alike > 1 && ++crowd > CROWDS) return Number.POSITIVE_INFINITY;
+      }
       if (inMiddle(box)) cost -= sample.middle ? 0 : 2.6;
       const big = Math.max(sample.tallest, box.h);
       if (box.h > rules.large) {
