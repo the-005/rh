@@ -191,8 +191,6 @@ const RISES_MS = 520;
 const ASKS = 0.2;
 /** Over the edge it waits fainter than that, and so does one that finds the view full. */
 const FAINT = 0.08;
-/** An image just beyond the screen's edge (at 1) begins to show here. */
-const EDGE = 1.03;
 /** Panned further than this, what lies ahead is composed anew. */
 const PANNED = 14;
 /** To each side it composes this far. */
@@ -345,7 +343,7 @@ export class Composer {
     const shown: { run: Run; box: Box }[] = [];
     this.here = 0;
     for (const run of this.runs) {
-      run.on = run.depth > run.gone && this.shows(run, run.depth, eye, eye.x, eye.y, EDGE);
+      run.on = run.depth > run.gone && this.shows(run, run.depth, eye);
       if (!run.on) {
         run.clear = 1;
         run.here = false;
@@ -444,10 +442,10 @@ export class Composer {
     return (run.gone + run.whole) / 2;
   }
 
-  private shows(run: Run, depth: number, eye: Eye, x = eye.x, y = eye.y, edge = 1) {
+  private shows(run: Run, depth: number, eye: Eye, x = eye.x, y = eye.y) {
     if (depth < run.gone || depth > LOST + 20) return false;
     const b = this.box(run, depth, x, y, eye);
-    return Math.abs(b.x) - b.w < edge && Math.abs(b.y) - b.h < edge;
+    return Math.abs(b.x) - b.w < 1 && Math.abs(b.y) - b.h < 1;
   }
 
   /** Where an image is, this far along a way. */
