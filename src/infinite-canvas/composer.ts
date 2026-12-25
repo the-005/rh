@@ -56,6 +56,8 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
+  fills?: boolean;
 };
 
 export type Size = "large" | "medium" | "small";
@@ -385,14 +387,14 @@ export class Composer {
     }
     // The one under the cursor is in front of all others. Those that already made way stay
     // behind until they're clear, or two at one depth would swap back and forth.
-    const rank = (run: Run) => (run === held ? 0 : run.here && run.clear >= 0.5 ? 1 : 2);
+    const rank = (run: Run) => (run === held ? 0 : run.fills ? 3 : run.here && run.clear >= 0.5 ? 1 : 2);
     shown.sort((a, b) => rank(a.run) - rank(b.run) || a.run.depth - b.run.depth);
     for (let i = 0; i < shown.length; i++) {
       const { run, box } = shown[i];
       let clear = 1;
       for (let j = 0; j < i; j++) {
         const { run: other, box: o } = shown[j];
-        if (other.clear < 0.5) continue;
+        if (other.clear < 0.5 || (run.fills && !other.here && other.depth > FOCUS)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
@@ -437,8 +439,9 @@ export class Composer {
     const slowly = inFog || run.rose !== undefined;
     if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
     // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (In a pan it
-    // can only come over the edge; else out of the fog too, or from the camera.)
-    if (!starting && !run.rose && run.inside && !inFog && (this.panning || run.depth > run.whole * 1.15)) {
+    // can only come over the edge; else out of the fog too, or from the camera.) One seen before waits for it
+    // and comes in a moment late: scrolling back, the same images are there again.
+    if (!starting && !run.rose && !run.seen && run.inside && !inFog && (this.panning || run.depth > run.whole * 1.15)) {
       run.out = true;
       this.missed = true;
       return FAINT;
@@ -719,6 +722,7 @@ export class Composer {
     if (this.here >= this.rules.most) return false;
     const { sizes } = this.rules;
     const near = this.near;
+    const trail = near.filter((run) => run.seen);
     // Only what can be seen is in the way.
     this.near = near.filter((run) => run.here && run.clear > 0.5);
     const added = this.best(
@@ -735,11 +739,14 @@ export class Composer {
         return this.standing({ scroll: 1 }, 0, eye, spot, this.between(SOLID - 70, SOLID - 10), picture, true);
       },
       true,
-      2 * LOOK
+      2 * LOOK,
+      APART,
+      trail
     );
     this.near = near;
     if (!added) return false;
     const risen = this.runs[this.runs.length - 1];
+    risen.fills = !this.clear(risen, eye, trail);
     risen.rose = { at: this.time, over: RISES_MS };
     // One at a time: until it's there the middle still counts as empty.
     this.bareSince = this.time;
@@ -1019,7 +1026,7 @@ export class Composer {
   }
 
   /** Tries this many of what `make` comes up with, and places the best; `apart` is how far from others it has to arrive. */
-  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false, stay = 0, apart = APART): boolean {
+  private best(way: Way, from: number, eye: Eye, tries: number, make: (noLarge: boolean) => Run | null, group = false, stay = 0, apart = APART, trail: Run[] = []): boolean {
     const scrolls = "scroll" in way;
     // Beside the view it's a spare: it only has to do along the pan, and goes if the gallery scrolls instead.
     const spare = !scrolls;
@@ -1053,6 +1060,8 @@ export class Composer {
       let cost = this.judge(run, way, samples, eye, scrolls);
       // Seen on the pan it stays: better if it doesn't come back in together with another as the gallery scrolls on.
       if (spare && cost < least) cost += 1.5 * this.crowds(run, eye);
+      // Better where it isn't in the way of those left behind, as the gallery scrolls back.
+      if (trail.length && cost < least && !this.clear(run, eye, trail)) cost += 6;
       if (cost >= least || cost === Number.POSITIVE_INFINITY) continue;
       good.push({ run, cost });
       if (good.length < KEEPS) continue;
