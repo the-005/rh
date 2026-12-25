@@ -129,12 +129,12 @@ export const TOUCH_PINCH_PER_PX = 0.35;
 /** The fingers' moves reach the gallery over about this long (an exponential
  *  follow over a couple of frames, so it still answers at once). */
 export const TOUCH_SMOOTH_MS = 40;
-/** The fastest it goes through depth while touched, in units per millisecond:
- *  what a normal swipe on a trackpad reaches. Until 24 Dec it was 0.19, which
- *  everything above a gentle swipe ran into: a hard flick went 220 units where
- *  a laptop's goes 616 ("with finger swipe, it can glide farther", the owner).
- *  0.8 felt too fast on 7 Nov. */
-export const TOUCH_DEPTH_MAX = AS_BEFORE ? MAX_VELOCITY / (1000 / 60) : TRY_SPEED || 0.35;
+/** The fastest it goes through depth while touched, in units per millisecond.
+ *  Until 24 Dec it was 0.19, which everything above a gentle swipe ran into: a
+ *  hard flick went 220 units where a laptop's goes 616 ("with finger swipe, it
+ *  can glide farther", the owner). 0.35 went farthest but "feels maybe too
+ *  fast"; here a normal swipe goes as far as it did at 0.35, just calmer. */
+export const TOUCH_DEPTH_MAX = AS_BEFORE ? MAX_VELOCITY / (1000 / 60) : TRY_SPEED || 0.26;
 /** Sideways, what's above this as the fingers lift falls away first (TOUCH_GLIDE_SHED_MS). */
 export const TOUCH_PAN_CALM = MAX_VELOCITY / (1000 / 60);
 /** A finger that catches a glide through depth doesn't cut it: what speed it
