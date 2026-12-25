@@ -56,6 +56,8 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** When it had its turn: it fades in from then on. */
+  came?: number;
   /** When it had faded away in the fog: it doesn't come straight back out of it. */
   faded?: number;
   /** When it flew past the camera, and which way it was going: a pan can turn it round there (the split). */
@@ -109,6 +111,7 @@ let ARRIVED = 379;
 let SOLID = 345;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const eased = (t: number) => clamp(t, 0, 1) ** 2 * (3 - 2 * clamp(t, 0, 1));
 
 /**
  * Puts the fog here. Scenes and families are seen from farther off than the
@@ -285,6 +288,8 @@ const ASKS = 0.2;
 const SEEN = 0.26;
 /** Over the edge it waits fainter than that, and so does one that finds the view full. */
 const FAINT = 0.08;
+/** One that has its turn fades in over this long, wherever it comes from. */
+const COMES_MS = 260;
 /** One that made way for another comes back once it has been clear of it for so long: at once, it blinked. */
 const BACK_AFTER_MS = 400;
 /** Panned further than this, what lies ahead is composed anew. */
@@ -522,9 +527,11 @@ export class Composer {
       for (let j = 0; j < i; j++) {
         const { run: other, box: o } = shown[j];
         if (other.clear < 0.5 || (run.fills && !other.here && other.depth > FOCUS)) continue;
-        // Well behind it, it may pass there.
-        if (this.rules.behind && Math.max(run.depth, other.depth) > this.rules.behind * 0.94 * Math.min(run.depth, other.depth))
-          continue;
+        // Well behind it, it may pass there. Both in sight already, it stays till they're nearly at one depth: the one
+        // behind was gone in a blink as they drew closer.
+        const { behind } = this.rules;
+        const apart = behind * (run.here && other.here ? 0.82 : 0.94);
+        if (behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
@@ -555,7 +562,8 @@ export class Composer {
     if (!run.on || run.out) {
       if (run.here) this.here--;
       run.here = false;
-      return run.on ? strength : 0;
+      // Past the fog's end it's still fading (scene.tsx eases it): cut off there, every image that left blinked out.
+      return run.on || (this.kind !== "site" && run.depth > FOCUS) ? strength : 0;
     }
     if (run.here) {
       // Gone. (Not while a project is open: dark, but still here as it closes.)
@@ -564,7 +572,7 @@ export class Composer {
         run.here = false;
         this.here--;
       }
-      return strength;
+      return this.kind === "site" ? strength : Math.min(strength, eased((now - (run.came ?? 0)) / COMES_MS));
     }
     // One put to the side for a pan was only looked at for that: scrolled instead, it doesn't come in (compose drops it).
     if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return 0;
@@ -574,6 +582,7 @@ export class Composer {
     const inFog = !this.panning && run.depth > SOLID;
     const slowly = inFog || run.rose !== undefined;
     const back = run.gaveWay !== undefined && now - run.gaveWay < BACK_AFTER_MS;
+    if (this.kind !== "site") return this.unseen(run, strength, wish, { starting, full, inFog, back });
     // Seen before, or just made way, and inside the window by now: it waits out of sight and comes in a
     // moment late: scrolling back, the same images are there again. Pale, it stood there like a ghost
     // for as long as the view was full.
@@ -593,6 +602,32 @@ export class Composer {
     if (full) return FAINT;
     if (!starting && this.waits(now, run)) return slowly ? ASKS : FAINT;
     return this.comes(run, strength);
+  }
+
+  /**
+   * The same for scenes and families, where nothing waits in sight (25 Dec; the owner: "there's a lot of
+   * flickering"): one stood there pale until its turn, was gone in a frame as it missed it, and came back whole.
+   * It stays out of sight until it may come, and then fades in (COMES_MS), from the fog, the edge or the camera alike.
+   */
+  private unseen(
+    run: Run,
+    strength: number,
+    wish: number,
+    view: { starting: boolean; full: boolean; inFog: boolean; back: boolean }
+  ) {
+    if (view.back || (run.faded !== undefined && this.time - run.faded < BACK_AFTER_MS)) return 0;
+    if (wish < ASKS || view.full) return 0;
+    // Too late to come in: it's in plain sight by now, and nobody has seen it there before.
+    const late = !view.starting && !run.rose && run.inside && !view.inFog && !run.seen;
+    if (late && (this.panning || run.depth > run.whole * 1.15)) {
+      run.out = true;
+      this.missed = true;
+      return 0;
+    }
+    if (!view.starting && this.waits(this.time, run)) return 0;
+    run.came = this.time;
+    this.comes(run, strength);
+    return 0;
   }
 
   /** Others came into sight only just now: the next one waits its turn. */

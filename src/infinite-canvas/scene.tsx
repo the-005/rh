@@ -118,7 +118,7 @@ const inReach = (dx: number, dy: number, reach: { x: number; y: number }) =>
   AS_BEFORE ? Math.max(Math.abs(dx), Math.abs(dy)) <= RENDER_DISTANCE : Math.abs(dx) <= reach.x && Math.abs(dy) <= reach.y;
 
 /** An image another one slides over is gone over about this long. */
-const MAKES_WAY_MS = 30;
+const MAKES_WAY_MS = KIND === "site" ? 30 : 100;
 /** On a screen this many pixels tall the 1000px copy (a phone's 512px) is too small for an image standing large. */
 const LARGE_FROM_PX = 1500;
 /** Going sideways and through depth slower than this, in units a millisecond, it's a pan. */
@@ -222,13 +222,18 @@ const nearStrength = (depth: number, rest: number, speed: number, arriving: bool
   return lerp(t * t * (3 - 2 * t), t > 0.5 ? 1 : 0, rest);
 };
 
+/** Flying past the camera one of the composer's fades for at least this long. In scenes and families, where they're
+ *  large by then, a sixteenth of a second looked like a flicker (the owner, 25 Dec). */
+const PASSES_MS = KIND === "site" ? NEAR_PASS_MS / 2 : 260;
+/** …and over at least this much depth: as a scroll sets off, its speed isn't known yet. */
+const PASSES_OVER = KIND === "site" ? 0 : 50;
 /** The same for one of the composer's, which has its own two depths: from `gone` it starts to show, at `whole` it's all there. */
 const passing = (depth: number, gone: number, whole: number, rest: number, speed: number) => {
   // As the fog does, the stretch it goes in shortens as the gallery slows (composer.ts, throughFog).
   const nearest = (gone + whole) / 2;
   const half = Math.min((whole - gone) / 2, 4 + 70 * speed);
   const from = nearest - half;
-  const t = clamp((depth - from) / (Math.max(2 * half, (speed * NEAR_PASS_MS) / 2)), 0, 1);
+  const t = clamp((depth - from) / (Math.max(2 * half, PASSES_OVER, speed * PASSES_MS)), 0, 1);
   return lerp(t * t * (3 - 2 * t), depth > nearest ? 1 : 0, rest);
 };
 
@@ -761,7 +766,8 @@ function MediaPlane({
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge. The one under the cursor too (the owner, 24 Dec):
       // kept at full strength, it swelled over most of the window.
-      if (absDepth < (placed ? placed.whole : depthFadeNear))
+      if (placed && KIND !== "site") state.opacity = Math.min(state.opacity, cam.rest > 0.5 ? 1 : nearFade);
+      else if (absDepth < (placed ? placed.whole : depthFadeNear))
         state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
     }
 
