@@ -703,6 +703,9 @@ export class Composer {
     const started = now();
     const over = () => now() - started > budget;
     const pans = Math.hypot(going.x, going.y);
+    // Before anything has come into sight the view may still take its shape: on a phone the first frame has the
+    // laptop's field of view, and every visit opened on a scene half its size, huddled in the middle.
+    if (this.shape && this.arrived[0] === Number.NEGATIVE_INFINITY && !this.sameShape(eye)) this.restart();
     if (!this.from || Math.hypot(eye.x - this.from.x, eye.y - this.from.y) > PANNED) {
       const first = !this.from && !this.runs.length;
       this.from = { x: eye.x, y: eye.y };
@@ -739,10 +742,31 @@ export class Composer {
     this.beside(SIDES[this.side], eye);
   }
 
+  private sameShape(eye: Eye) {
+    const { shape } = this;
+    return !!shape && Math.abs(eye.halfX / shape.halfX - 1) < 0.01 && Math.abs(eye.halfY / shape.halfY - 1) < 0.01;
+  }
+
+  /** As if nothing had been composed yet. */
+  private restart() {
+    this.runs = [];
+    this.near = [];
+    this.memory = [];
+    this.thirds = [0, 0, 0];
+    this.shownAt.clear();
+    this.plan.clear();
+    this.points.clear();
+    this.group = null;
+    this.from = null;
+    this.shape = null;
+    this.spares = 0;
+    this.version++;
+  }
+
   /** The window changed shape. What's composed ahead is composed anew; what it now shows beside the old view is filled. */
   private reshaped(eye: Eye) {
     const was = this.shape;
-    if (was && Math.abs(eye.halfX / was.halfX - 1) < 0.01 && Math.abs(eye.halfY / was.halfY - 1) < 0.01) return;
+    if (this.sameShape(eye)) return;
     this.shape = { halfX: eye.halfX, halfY: eye.halfY };
     if (!was) return;
     this.done = { down: this.scroll, up: -this.scroll };
