@@ -238,8 +238,8 @@ const KEEPS = 6;
 const OUTER = 0.7;
 /** What it remembers of the images it placed, so the next ones differ. */
 const REMEMBERS = 16;
-/** Pictures shown in the last so many images don't come again. */
-const PICTURES_APART = 60;
+/** A picture comes again when all others there have been shown since, and never within so many images. */
+const LEAST_APART = 25;
 const MOST_RUNS = 4000;
 
 /** Where along the scroll several images come together, which arrangement it is, and which way round. */
@@ -294,7 +294,7 @@ export class Composer {
     next: number;
     placed: number;
     tries: number;
-    before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
+    before: { shownAt: Map<number, number>; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
   } | null = null;
   /** When the last three came into sight, the latest first, and how many are here. */
   private arrived = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -317,7 +317,8 @@ export class Composer {
   private done = { down: 0, up: 0 };
   private from: { x: number; y: number } | null = null;
   private memory: { x: number; y: number; h: number; side: number; size: Size }[] = [];
-  private shown: number[] = [];
+  private shownAt = new Map<number, number>();
+  private shownCount = 0;
   /** The pictures of the images near enough to meet a new one. */
   private pictures = new Set<number>();
   private thirds = [0, 0, 0];
@@ -663,30 +664,30 @@ export class Composer {
     this.pictures = new Set(this.near.map((run) => run.picture));
   }
 
-  /** A picture for a new image: not used lately, and one that's there already, so none is fetched in the middle of a scroll. */
+  /** A picture for a new image: the one shown longest ago, of a handful, and one that's there already, so none is fetched in the middle of a scroll. */
   private draw() {
-    let unloaded = -1;
-    let old = -1;
+    let best = -1;
     let since = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < 30; i++) {
+    let unloaded = -1;
+    for (let i = 0; i < 40; i++) {
       const picture = Math.floor(this.random() * this.shapes.length);
       if (this.pictures.has(picture)) continue;
-      const lately = this.shown.lastIndexOf(picture);
-      if (this.loaded(picture)) {
-        if (lately < 0) return picture;
-        if (lately < since) {
-          since = lately;
-          old = picture;
-        }
-      } else if (lately < 0) unloaded = picture;
+      const shown = this.shownAt.get(picture) ?? Number.NEGATIVE_INFINITY;
+      if (!this.loaded(picture)) {
+        if (shown < 0) unloaded = picture;
+        continue;
+      }
+      if (shown >= since) continue;
+      since = shown;
+      best = picture;
+      if (shown < 0) break;
     }
-    // All shown lately: the one that was longest ago.
-    return since < this.shown.length - 25 ? old : unloaded;
+    return since < this.shownCount - LEAST_APART ? best : unloaded;
   }
 
-  /** Whether a picture was shown lately, or could be seen together with itself. */
+  /** Whether a picture was shown only just now, or could be seen together with itself. */
   private used(picture: number) {
-    return this.shown.includes(picture) || this.pictures.has(picture);
+    return this.pictures.has(picture) || (this.shownAt.get(picture) ?? Number.NEGATIVE_INFINITY) > this.shownCount - LEAST_APART;
   }
 
   /**
@@ -928,7 +929,7 @@ export class Composer {
       group.members = this.kind === "c" ? this.family(group.point, eye) : this.scene(group.point, eye);
       group.next = 0;
       group.placed = 0;
-      group.before = { shown: [...this.shown], memory: [...this.memory], thirds: [...this.thirds], ids: this.nextId };
+      group.before = { shownAt: new Map(this.shownAt), memory: [...this.memory], thirds: [...this.thirds], ids: this.nextId };
     }
     const { members, before } = group;
     if (at > 120 && group.next < members.length) {
@@ -956,7 +957,7 @@ export class Composer {
     const old = (run: Run) => run.id < before.ids || run.seen;
     this.runs = this.runs.filter(old);
     this.near = this.near.filter(old);
-    this.shown = before.shown;
+    this.shownAt = before.shownAt;
     this.memory = before.memory;
     this.thirds = before.thirds;
     if (this.kind !== "site")
@@ -1209,8 +1210,7 @@ export class Composer {
     if (this.near !== this.runs) this.near.push(best);
     if (this.runs.length > MOST_RUNS) this.forget(eye);
     this.pictures.add(best.picture);
-    this.shown.push(best.picture);
-    if (this.shown.length > PICTURES_APART) this.shown.shift();
+    this.shownAt.set(best.picture, ++this.shownCount);
     this.remember(best, eye);
     this.version++;
     return true;

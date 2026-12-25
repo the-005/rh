@@ -406,7 +406,7 @@ let filled = 0;
  * swipe, they cost a phone 10 dropped frames in nine seconds, up to 67ms long.
  * The lattice had about 170 fetched by then.
  */
-const STOCK = 100;
+const STOCK = 160;
 const ENOUGH = 60;
 let onGpu = 0;
 /** Whether enough pictures are there to choose from those alone. */
