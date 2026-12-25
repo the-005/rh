@@ -1,5 +1,6 @@
 import * as React from "react";
 import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry } from "~/src/projects";
+import { fetchAhead, getReady, stopFetching, timeArrival, whenHere } from "./pictures";
 import styles from "./style.module.css";
 
 /**
@@ -20,13 +21,13 @@ import styles from "./style.module.css";
  *
  * The gallery's split, carried over: the list opens centred in the window, and
  * clicking a row moves it until that row's line is the centre line of the
- * window, where it stays. As a slideshow moves on, each next row rises onto the
- * line in turn. The list only ever moves while the hand is still, and the first
+ * window, where it stays. As a slideshow moves on, the line holds still: one
+ * project's names fade off it and the next one's fade in. The list only ever moves while the hand is still, and the first
  * real movement stops the slideshow, so nothing moves under a moving cursor.
- * Clicking again (anywhere), or the last project ending, stops it exactly where
- * it is, and while the hand stays still another click carries on from there;
- * moving the mouse, or scrolling, stops it and the row under the cursor takes
- * over.
+ * Clicking again (anywhere) stops it exactly where it is, and while the hand
+ * stays still another click carries on from there; moving the mouse, or
+ * scrolling, stops it and the row under the cursor takes over. When the last
+ * project has played, the page goes back to how it arrived.
  *
  * Going idle fades the other rows back to leave the picture clear, after Julia
  * Plaza (juliaplaza.com).
@@ -64,10 +65,14 @@ const MAX_LAYERS = 4;
 const SCRUB_FADE_MS = 250;
 /** The longest fade-out in `style.module.css`, plus slack: an outgoing layer is gone by then. */
 const FADE_CLEANUP_MS = 2300;
+/** How long an open row takes to close (style.module.css, --grow and --lift), plus slack. */
+const CLOSE_MS = 350;
 /** How long with no pointer, wheel or key before the other rows fade back (Julia Plaza's 4s). */
 const IDLE_MS = 4000;
 /** After the cursor leaves the list, how long the preview stays blank before a random image. */
 const AMBIENT_MS = 4000;
+/** By when the page has opened: the rows and the picture have faded in (style.module.css, the opening). */
+const OPENED_MS = 2000;
 
 /** Where the preview is hidden, and with it the split: the list just sits centred. */
 const NO_SPLIT = "(hover: none), (max-width: 53em)";
@@ -119,6 +124,17 @@ function rowMoveEase(t: number) {
 const FULL_SIZE = new URLSearchParams(window.location.search).get("copy") === "3000";
 const fileFor = (url: string) => `/${FULL_SIZE ? url : (MID_COPIES.get(url) ?? url)}`;
 
+/**
+ * The handover, one project's last picture giving way to the next project, is a
+ * title card (the owner's pick of two, 24 Dec): nothing moves. The line stays
+ * where it is, the names fade off it in CARD_OUT_MS, and the next project's
+ * fade in on the same line in CARD_IN_MS, while the picture dissolves
+ * (style.module.css, .cardOut and .cardIn). Until then the next row rose onto
+ * the line in half a second, well ahead of the picture's two.
+ */
+const CARD_OUT_MS = 500;
+const CARD_IN_MS = 700;
+
 /** Every Work image, for the random picks. */
 const ALL_IMAGES = PROJECTS.flatMap((project) => project.images);
 
@@ -153,13 +169,25 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   const [projects] = React.useState(listedProjects);
   /** The lit row: under the cursor, or the one a slideshow has carried on to. */
   const [active, setActive] = React.useState<number | null>(null);
-  /** Where the playhead is heading, and how. */
-  const [spot, setSpot] = React.useState<Spot>({ pos: 0.5, transition: "none" });
+  /**
+   * Where the playhead is heading, and how. Held outside the page's state: it
+   * changes with every move of the cursor, and only the playhead is redrawn.
+   */
+  const [spots] = React.useState(createSpots);
+  const setSpot = spots.set;
   /** Which image the preview is showing — follows the head after COMMIT_MS. */
   const [shown, setShown] = React.useState(0);
   const [playing, setPlaying] = React.useState(false);
-  /** How far the list is raised, so the played row's line is the centre line. */
   const idle = useIdle(IDLE_MS);
+  /**
+   * The page has opened. The picture's place is taken off the page in a narrow
+   * window, and brought back it would run its opening fade again, a second late.
+   */
+  const [opened, setOpened] = React.useState(false);
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setOpened(true), OPENED_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
   /**
    * The image shown while no row is active: a random pick on arrival (at the
    * usual quick dissolve), and another AMBIENT_MS after leaving the list (slow).
@@ -178,11 +206,12 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   const headRef = React.useRef(0);
   const commitRef = React.useRef<number | null>(null);
   const playRef = React.useRef<number | null>(null);
-  const warmedRef = React.useRef<Set<string>>(new Set());
   /** Where the hand really is: the pointer's last position, from real movement only. */
   const handRef = React.useRef<{ x: number; y: number } | null>(null);
   /** Where the cursor was when the slideshow started, to tell a twitch from a move. */
   const originRef = React.useRef<{ x: number; y: number } | null>(null);
+  /** The lit row was reached with the keyboard: it stays lit as the page scrolls, until the hand takes over. */
+  const byKeyRef = React.useRef(false);
   /** The last click a row answered, so the window doesn't answer it again. */
   const answeredClickRef = React.useRef<Event | null>(null);
   /**
@@ -190,6 +219,14 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
    * `at` is where the hand was when it stopped (null if played by keyboard).
    */
   const pausedRef = React.useRef<{ at: { x: number; y: number } | null } | null>(null);
+  /**
+   * Where the playhead was when the tab was hidden mid-slideshow, or null. A
+   * hidden page gets no frames but its timers go on, so the pictures moved
+   * ahead of the playhead: the slideshow waits there until the tab is back.
+   */
+  const hiddenAtRef = React.useRef<number | null>(null);
+  /** Stops waiting for the slideshow's next picture, while a beat is held for it (beat). */
+  const heldRef = React.useRef<(() => void) | null>(null);
   /** Mirrors pausedRef for the styles: a stopped row stays as quiet as a playing one. */
   const [stoppedHere, setStoppedHere] = React.useState(false);
   const setPaused = (paused: { at: { x: number; y: number } | null } | null) => {
@@ -221,9 +258,16 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   /** Where the user last left the page by scrolling it themselves, which a reset keeps. */
   const userScrollRef = React.useRef(0);
   const moveRef = React.useRef<number | null>(null);
-  /** The row a slideshow just finished, whose credits go back to one line at once. */
-  const finishedRef = React.useRef<number | null>(null);
+  /** A handover under way: the old names going, or the next ones coming. */
+  const [passing, setPassing] = React.useState<"out" | "in" | null>(null);
+  /** The next project's first picture, on screen before its row is. */
+  const [early, setEarly] = React.useState<string | null>(null);
+  const passRef = React.useRef<number | null>(null);
+  /** The row coming up while the old names fade out, or null. */
+  const comingRef = React.useRef<number | null>(null);
   const rowsRef = React.useRef<(HTMLButtonElement | null)[]>([]);
+  /** Until when an open row, or one closing, has the rows below it out of their places. */
+  const openUntilRef = React.useRef(0);
 
   const clearCommit = () => {
     if (commitRef.current !== null) window.clearTimeout(commitRef.current);
@@ -233,16 +277,31 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     if (ambientRef.current !== null) window.clearTimeout(ambientRef.current);
     ambientRef.current = null;
   };
+  /** The handover is over, or cut short. */
+  const endPass = () => {
+    if (passRef.current !== null) window.clearTimeout(passRef.current);
+    passRef.current = null;
+    comingRef.current = null;
+    setPassing(null);
+    setEarly(null);
+  };
   const stopPlaying = () => {
+    endPass();
     if (playRef.current !== null) window.clearInterval(playRef.current);
     playRef.current = null;
     originRef.current = null;
+    hiddenAtRef.current = null;
+    heldRef.current?.();
+    heldRef.current = null;
     setPlaying(false);
   };
   React.useEffect(
     () => () => {
       clearCommit();
       clearAmbient();
+      stopFetching();
+      heldRef.current?.();
+      if (passRef.current !== null) window.clearTimeout(passRef.current);
       if (moveRef.current !== null) cancelAnimationFrame(moveRef.current);
       if (playRef.current !== null) window.clearInterval(playRef.current);
     },
@@ -250,17 +309,31 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   );
 
   /**
-   * The canvas has already fetched most of these as textures, so this mostly
-   * costs nothing — but a project you have never panned past would otherwise
-   * stutter on its first scrub while each image fetches in turn.
+   * Fetch the rest of the lit row's pictures ahead (pictures.ts), so scrubbing
+   * and the slideshow find them there. While hovering, the nearest to the one
+   * under the cursor first; while playing, the ones coming up, then the start
+   * of the next project, ready for the handover. `arrived`: the row was just lit.
    */
-  const warm = (project: ProjectEntry) => {
-    if (warmedRef.current.has(project.id)) return;
-    warmedRef.current.add(project.id);
-    for (const url of project.images) {
-      const img = new Image();
-      img.src = fileFor(url);
-    }
+  const warm = (arrived: boolean) => {
+    const index = activeRef.current;
+    if (index === null) return;
+    const head = headRef.current;
+    const { images } = projects[index];
+    const near = images.map((_, i) => i).filter((i) => i !== head);
+    if (playRef.current === null) near.sort((a, b) => Math.abs(a - head) - Math.abs(b - head));
+    const ahead = playRef.current === null ? near : near.filter((i) => i > head);
+    const coming = playRef.current === null ? [] : (projects[index + 1]?.images.slice(0, 2) ?? []);
+    const behind = playRef.current === null ? [] : near.filter((i) => i < head);
+    fetchAhead([...ahead.map((i) => images[i]), ...coming, ...behind.map((i) => images[i])].map(fileFor), arrived);
+    const next = nextUp();
+    if (playRef.current !== null && next) getReady(fileFor(next));
+  };
+
+  /** The picture the slideshow shows next: this project's, or the next project's first; none at the end of the list. */
+  const nextUp = (): string | undefined => {
+    const index = activeRef.current;
+    if (index === null) return undefined;
+    return projects[index].images[headRef.current + 1] ?? projects[index + 1]?.images[0];
   };
 
   /** Light a row, showing image `head` straight away. */
@@ -273,7 +346,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     setPaused(null);
     clearAmbient();
     setAmbient(null);
-    warm(projects[index]);
+    warm(true);
   };
 
   /**
@@ -293,6 +366,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     }
     if (i === headRef.current) return;
     headRef.current = i;
+    warm(false);
     clearCommit();
     commitRef.current = window.setTimeout(() => setShown(i), COMMIT_MS);
   };
@@ -353,27 +427,49 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
 
   /**
    * The row under (x, y) where the list is settling. A hand that starts moving
-   * mid-slide gets the row it will be over, not one passing under it.
+   * mid-slide gets the row it will be over, not one passing under it. The same
+   * once a played row's credits are closing: the rows below it are sliding back
+   * up, so the one lit is the one that ends up under the cursor.
    */
   const rowAt = (x: number, y: number) => {
+    const closing = performance.now() < openUntilRef.current;
     // At rest, whatever is really under the cursor: a nav button over a row
     // in a long list is the nav, not the row.
     if (moveRef.current === null) {
       const hit = document.elementFromPoint(x, y)?.closest("button");
       const index = hit ? rowsRef.current.indexOf(hit as HTMLButtonElement) : -1;
-      return index >= 0 ? { index, el: rowsRef.current[index] as HTMLButtonElement } : null;
+      if (!closing || (hit && index < 0)) return index >= 0 ? { index, el: rowsRef.current[index] as HTMLButtonElement } : null;
     }
     const shift = toAim();
     for (const [index, el] of rowsRef.current.entries()) {
       if (!el) continue;
       const r = el.getBoundingClientRect();
-      if (x >= r.left && x < r.right && y >= r.top + shift && y < r.bottom + shift) return { index, el };
+      const now = closing ? getComputedStyle(el) : null;
+      const top = r.top + shift - (now ? Number.parseFloat(now.top) || 0 : 0);
+      const bottom = top + r.height - (now ? Number.parseFloat(now.getPropertyValue("--grow")) || 0 : 0);
+      if (x >= r.left && x < r.right && y >= top && y < bottom) return { index, el };
     }
     return null;
   };
 
-  /** Move the list until this row's line (its top) is the centre line of the window. */
-  const centre = (el: HTMLElement | null | undefined) => {
+  /** Put the list at `aim` at once. */
+  const placeList = (aim: { scroll: number; shift: number }) => {
+    const main = mainRef.current;
+    if (!main) return;
+    if (moveRef.current !== null) cancelAnimationFrame(moveRef.current);
+    moveRef.current = null;
+    aimRef.current = aim;
+    setRoom(roomFor(aim.scroll));
+    main.scrollTop = aim.scroll;
+    ownScrollRef.current = main.scrollTop;
+    drawShift(aim.shift);
+  };
+
+  /**
+   * Move the list until this row's line (its top) is the centre line of the
+   * window; `atOnce`, with no move.
+   */
+  const centre = (el: HTMLElement | null | undefined, atOnce = false) => {
     const main = mainRef.current;
     if (!el || !main || window.matchMedia(NO_SPLIT).matches) return;
     // How far below the centre line the row's line will be, once the list has
@@ -385,17 +481,23 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     // Up is a scroll (growing room below if the page ends too soon); down past
     // the top is a shift.
     const aim = raised >= 0 ? { scroll: raised, shift: 0 } : { scroll: 0, shift: -raised };
+    if (atOnce) {
+      placeList(aim);
+      return;
+    }
     const rows = Math.abs(by) / el.offsetHeight;
     moveList(aim, Math.min(LIFT_MAX_MS, LIFT_ROW_MS * Math.sqrt(Math.max(1, rows))));
   };
 
-  /** Where the playhead is drawn right now, mid-glide included, in cells. */
+  /** Where the playhead is right now, mid-glide included, in cells: as drawn, or by the clock where it isn't (narrow windows). */
   const spotNow = () => {
     const index = activeRef.current;
     const row = index === null ? null : rowsRef.current[index];
     const mark = row?.querySelector<HTMLElement>(`.${styles.playhead}`);
     if (index === null || !row || !mark) return headRef.current + 0.5;
-    return (Number.parseFloat(getComputedStyle(mark).left) / row.clientWidth) * projects[index].images.length;
+    const { left, display } = getComputedStyle(mark);
+    if (display === "none") return spots.at();
+    return (Number.parseFloat(left) / row.clientWidth) * projects[index].images.length;
   };
 
   /**
@@ -403,7 +505,10 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
    * freezes on the spot, a square now. Until the hand moves, a click carries on.
    */
   const stopHere = () => {
-    const pos = spotNow();
+    // Stopped while the names change: it stops on the project coming up.
+    const turning = comingRef.current !== null;
+    if (turning) turnCard();
+    const pos = turning ? CARD_OUT_MS / PLAY_MS : spotNow();
     stopPlaying();
     setSpot({ pos, transition: "none" });
     setPaused({ at: handRef.current });
@@ -420,10 +525,34 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     const left = Math.max(0, end - at) * PLAY_MS;
     setPlaying(true);
     setSpot({ pos: end, transition: `${left}ms linear` });
-    playRef.current = window.setTimeout(() => {
-      playRef.current = window.setInterval(advance, PLAY_MS);
+    playRef.current = window.setTimeout(beat, left);
+    warm(false);
+  };
+
+  /**
+   * One beat of the slideshow: on to the next picture, if it has arrived. On a
+   * slow connection the beat is held, the playhead waiting at the end of its
+   * stretch, until it has: moving on regardless, a picture slower than PLAY_MS
+   * never got its turn, and the names went by over one old picture.
+   */
+  const beat = () => {
+    const next = nextUp();
+    if (playRef.current !== null) window.clearInterval(playRef.current);
+    const go = () => {
+      heldRef.current = null;
+      playRef.current = window.setInterval(beat, PLAY_MS);
       advance();
-    }, left);
+    };
+    if (!next) {
+      go();
+      return;
+    }
+    let gone = false;
+    const stopWaiting = whenHere(fileFor(next), () => {
+      gone = true;
+      go();
+    });
+    if (!gone) heldRef.current = stopWaiting;
   };
 
   /** Carry on from exactly where it stopped, as if it never had. */
@@ -439,6 +568,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     const index = activeRef.current;
     const last = index === null ? null : projects[index].images[headRef.current];
     clearCommit();
+    stopFetching();
     setPaused(null);
     activeRef.current = null;
     setActive(null);
@@ -450,17 +580,41 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   };
 
   /**
+   * The last project has played: the page goes back to how it arrived (the
+   * owner, 24 Dec; it used to stop there, where a click did nothing). No row is
+   * lit, the list returns to its place, and the last picture dissolves into a
+   * random one.
+   */
+  const finish = () => {
+    const index = activeRef.current;
+    const last = index === null ? null : projects[index].images[headRef.current];
+    stopPlaying();
+    clearCommit();
+    clearAmbient();
+    stopFetching();
+    activeRef.current = null;
+    setActive(null);
+    setAmbient({ src: randomImage(last), slow: true });
+    userScrollRef.current = 0;
+    settleList();
+  };
+
+  /** Where the user last left the list, within the page's own end. */
+  const placeLeft = () => {
+    const main = mainRef.current;
+    const inner = innerRef.current;
+    const end = main && inner ? Math.max(0, inner.offsetHeight - main.clientHeight) : 0;
+    return { scroll: Math.min(userScrollRef.current, end), shift: 0 };
+  };
+
+  /**
    * After a while with no row under the cursor, the list goes back to where the
    * user last left it themselves, undoing only what clicks and the reel moved:
    * a short list is centred again, as on landing, and a long one keeps the
    * user's own place. Any room below melts away with it.
    */
   const settleList = () => {
-    const main = mainRef.current;
-    const inner = innerRef.current;
-    if (!main || !inner) return;
-    const end = Math.max(0, inner.offsetHeight - main.clientHeight);
-    const aim = { scroll: Math.min(userScrollRef.current, end), shift: 0 };
+    const aim = placeLeft();
     const now = aimRef.current;
     const by = Math.abs(now.scroll - now.shift - aim.scroll);
     if (by < 1) return;
@@ -505,30 +659,47 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     if (next < projects[index].images.length) {
       headRef.current = next;
       setShown(next);
+      warm(false);
       glideThrough(next);
       return;
     }
     if (index + 1 >= projects.length) {
-      stopHere();
+      finish();
       return;
     }
-    // The next row lights up on its first image and rises onto the centre line,
-    // replacing the last. Its playhead starts at the left edge, the start of its
-    // timeline, and sets off once that has painted.
-    finishedRef.current = index;
-    activate(index + 1, 0);
-    centre(rowsRef.current[index + 1]);
-    setSpot({ pos: 0, transition: "none" });
+    // The next project's first picture starts to dissolve in, and the names go.
+    comingRef.current = index + 1;
+    setEarly(projects[index + 1].images[0]);
+    setPassing("out");
+    passRef.current = window.setTimeout(turnCard, CARD_OUT_MS);
+  };
+
+  /**
+   * The old names have gone, so the list is put with the next row's line on
+   * the centre line, unseen, and its names fade in there. Its first picture has
+   * been up since they started to go, and the playhead starts that far along.
+   */
+  const turnCard = () => {
+    const next = comingRef.current;
+    if (next === null) return;
+    endPass();
+    activate(next, 0);
+    centre(rowsRef.current[next], true);
+    setPassing("in");
+    passRef.current = window.setTimeout(endPass, CARD_IN_MS);
+    setSpot({ pos: CARD_OUT_MS / PLAY_MS, transition: "none" });
     const id = playRef.current;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        if (playRef.current === id) glideThrough(0);
+        if (playRef.current === id && activeRef.current === next && headRef.current === 0) {
+          setSpot({ pos: 1, transition: `${PLAY_MS - CARD_OUT_MS}ms linear` });
+        }
       })
     );
   };
 
   /** Play from the image under the cursor, or, while playing, stop where it is. */
-  const onClick = (e: React.MouseEvent<HTMLButtonElement>, index: number) => {
+  const onClick = (e: React.MouseEvent<HTMLButtonElement>, clicked: number) => {
     answeredClickRef.current = e.nativeEvent;
     if (playRef.current !== null) {
       stopHere();
@@ -540,22 +711,31 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     }
     // detail is 0 for a click from the keyboard, which has no cursor to measure.
     const origin = e.detail > 0 ? { x: e.clientX, y: e.clientY } : null;
+    // The row that's lit: while the list settles, not the one passing under the cursor.
+    const { index, el } = (origin && rowAt(origin.x, origin.y)) || { index: clicked, el: e.currentTarget };
     if (origin) {
       handRef.current = origin;
-      follow({ index, el: e.currentTarget, x: origin.x });
+      follow({ index, el, x: origin.x });
     } else if (activeRef.current !== index) {
       activate(index, 0);
     }
     clearCommit();
     setShown(headRef.current);
-    originRef.current = origin;
+    byKeyRef.current = origin === null;
+    // Played by keyboard, the hand is wherever it last was: only a real move stops it.
+    originRef.current = origin ?? handRef.current;
     // From the click's point on the timeline; from the image's start by keyboard.
-    const r = e.currentTarget.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
     const n = projects[index].images.length;
     runFrom(origin ? Math.min(n, Math.max(0, ((origin.x - r.left) / r.width) * n)) : headRef.current);
     // The played row rises until its line is the centre line of the window.
-    centre(e.currentTarget);
+    centre(el);
   };
+
+  // The page takes the keyboard as it opens, so the arrows, Page Down and the
+  // like scroll it: it's the page that scrolls, not the window, and keys go to
+  // whatever has the focus (the nav's link, on the way here).
+  React.useEffect(() => mainRef.current?.focus({ preventScroll: true }), []);
 
   // The hand, watched at the window: the raised list can leave the cursor over
   // no row at all, where row events never fire.
@@ -566,18 +746,21 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       (move) => {
         const hand = handRef.current;
         if (hand && hand.x === move.clientX && hand.y === move.clientY) return;
-        handRef.current = { x: move.clientX, y: move.clientY };
+        const now = { x: move.clientX, y: move.clientY };
+        handRef.current = now;
         // Stopped where it was: a still hand can carry on with a click; a
         // moving one ends that, and hovering takes over.
         const paused = pausedRef.current;
         if (paused) {
-          if (paused.at && Math.hypot(move.clientX - paused.at.x, move.clientY - paused.at.y) <= TWITCH_PX) return;
+          paused.at ??= now;
+          if (Math.hypot(now.x - paused.at.x, now.y - paused.at.y) <= TWITCH_PX) return;
           setPaused(null);
         }
         if (playRef.current !== null) {
           // A still hand keeps it playing; a moving one takes over.
-          const start = originRef.current;
-          if (start && Math.hypot(move.clientX - start.x, move.clientY - start.y) <= TWITCH_PX) return;
+          originRef.current ??= now;
+          if (Math.hypot(now.x - originRef.current.x, now.y - originRef.current.y) <= TWITCH_PX) return;
+          byKeyRef.current = false;
           handBack();
           return;
         }
@@ -585,6 +768,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
         // still cursor (a raise, the reel, the list settling) fire mouse events
         // too, which is why rows have no hover handlers of their own.
         if (move.pointerType === "touch") return;
+        byKeyRef.current = false;
         const row = rowAt(move.clientX, move.clientY);
         if (row) follow({ ...row, x: move.clientX });
         else if (activeRef.current !== null) endHover();
@@ -603,11 +787,51 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       },
       { signal: listening.signal }
     );
-    // A click anywhere stops it where it is, or carries on, even over no row.
+    // The tab hidden mid-slideshow: it waits, and carries on from the same point.
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.visibilityState === "hidden") {
+          if (playRef.current === null || hiddenAtRef.current !== null) return;
+          const turning = comingRef.current !== null;
+          if (turning) turnCard();
+          const at = turning ? CARD_OUT_MS / PLAY_MS : spotNow();
+          hiddenAtRef.current = at;
+          heldRef.current?.();
+          heldRef.current = null;
+          window.clearInterval(playRef.current);
+          setSpot({ pos: at, transition: "none" });
+        } else if (hiddenAtRef.current !== null) {
+          const at = hiddenAtRef.current;
+          hiddenAtRef.current = null;
+          // A hidden page may not have drawn the playhead stopped at `at`; read,
+          // it is, or the glide it was on would count as never interrupted.
+          spotNow();
+          runFrom(at);
+        }
+      },
+      { signal: listening.signal }
+    );
+    // The window changed size: a played row's line stays the centre line, and
+    // where there's no split (narrow windows) the list goes back to its place.
+    window.addEventListener(
+      "resize",
+      () => {
+        if (window.matchMedia(NO_SPLIT).matches) {
+          if (shiftRef.current > 0 || roomRef.current > 0) placeList(placeLeft());
+        } else if (activeRef.current !== null && (playRef.current !== null || pausedRef.current)) {
+          centre(rowsRef.current[activeRef.current], true);
+        }
+      },
+      { signal: listening.signal }
+    );
+    // A click anywhere stops it where it is, or carries on, even over no row; not
+    // one on another control (the nav, Dark), which has its own answer.
     window.addEventListener(
       "click",
       (click) => {
         if (click === answeredClickRef.current) return;
+        if (click.target instanceof Element && click.target.closest("button, a, input")) return;
         if (playRef.current !== null) stopHere();
         else if (pausedRef.current) resume();
       },
@@ -615,9 +839,14 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     );
     // Scrolling counts as moving: the rows move under the cursor, so it stops a
     // slideshow, ends a stop's carry-on, and the row now under it takes over.
+    // With the keyboard there's no hand on the page: scrolling stops a slideshow
+    // where it is, and the row it's on stays lit.
     const scrolled = () => {
       const hand = handRef.current;
-      if (!hand) return;
+      if (!hand || byKeyRef.current) {
+        if (playRef.current !== null) stopHere();
+        return;
+      }
       setPaused(null);
       if (playRef.current !== null) {
         handBack();
@@ -650,6 +879,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     mainRef.current?.addEventListener(
       "wheel",
       (wheel) => {
+        byKeyRef.current = false;
         const main = mainRef.current;
         const dy = wheel.deltaMode === 1 ? wheel.deltaY * 16 : wheel.deltaY;
         if (!main || dy >= 0 || main.scrollTop > 0 || shiftRef.current <= 0) return;
@@ -673,12 +903,11 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   // sum of the --grow of the rows above it. Nothing above moves and the row's
   // line (its top) stays where it is, so the list's own moves are untouched.
   //
-  // A row closing because the hand took over fades and eases back. A row a
-  // slideshow has finished shows its one line again at once, no fade (the
-  // owner's call), while its height eases back like any other: snapping that
-  // too would jump the next row, the one taking over, up by the whole list.
+  // A row closing because the hand took over fades and eases back. At a
+  // handover nothing is seen of it: it happens while the names are gone.
   React.useLayoutEffect(() => {
     const rows = rowsRef.current;
+    openUntilRef.current = openRow === null ? performance.now() + CLOSE_MS : Number.POSITIVE_INFINITY;
     const cell = openRow === null ? null : rows[openRow]?.querySelector<HTMLElement>(`.${styles.credits}`);
     const run = cell?.querySelector<HTMLElement>(`.${styles.creditsList}`);
     const place = (extra: number) => {
@@ -692,14 +921,6 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       }
     };
     const update = () => place(cell && run ? Math.max(0, run.offsetHeight - cell.offsetHeight) : 0);
-    const finished = finishedRef.current;
-    finishedRef.current = null;
-    const done = finished !== null && finished !== openRow ? rows[finished] : null;
-    if (done) {
-      done.dataset.snap = "";
-      void done.offsetHeight; // apply the closed credits with no transition
-      delete done.dataset.snap;
-    }
     update();
     if (!run) return;
     const resized = new ResizeObserver(update);
@@ -710,18 +931,23 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   const current = active === null ? null : projects[active];
   // Covers and their siblings are the same files the canvas already fetched as
   // textures, so the swap comes out of the browser cache rather than the network.
-  const src = current ? current.images[Math.min(shown, current.images.length - 1)] : (ambient?.src ?? null);
+  const src = early ?? (current ? current.images[Math.min(shown, current.images.length - 1)] : (ambient?.src ?? null));
+
+  // Nobody is driving: the slideshow, or a random picture coming up after the
+  // cursor has left the list or the last project has played. Long crossfades.
+  const slow = playing || (!current && ambient?.slow === true);
 
   return (
     <main
       ref={mainRef}
-      className={`${styles.page} ${leaving ? styles.leaving : ""}`}
+      tabIndex={-1}
+      className={`${styles.page} ${styles.laptop} ${leaving ? styles.leaving : ""}`}
       style={{ "--rows": projects.length } as React.CSSProperties}
     >
       <div ref={innerRef} className={styles.inner}>
         {/* Idle only counts while a row is active: with none, there's no picture to
             clear. A slideshow playing counts at once, without the wait. */}
-        <ul ref={listRef} className={`${styles.list} ${(idle || playing) && active !== null ? styles.idle : ""}`}>
+        <ul ref={listRef} className={`${styles.list} ${(idle || playing) && active !== null ? styles.idle : ""} ${passing === "out" ? styles.cardOut : passing === "in" ? styles.cardIn : ""}`}>
           {projects.map((project, index) => (
             <li key={`${project.id}-${index}`} style={{ "--i": index } as React.CSSProperties}>
               <button
@@ -741,7 +967,13 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
                   if (!e.currentTarget.matches(":focus-visible") || activeRef.current === index) return;
                   stopPlaying();
                   activate(index, 0);
+                  byKeyRef.current = true;
                   setSpot({ pos: 0, transition: "none" });
+                }}
+                // Tabbed on to something off the list, the nav: no row is lit.
+                onBlur={(e) => {
+                  if (!byKeyRef.current || playRef.current !== null || pausedRef.current) return;
+                  if (e.relatedTarget && !listRef.current?.contains(e.relatedTarget)) endHover();
                 }}
               >
                 <span className={styles.title}>{project.title}</span>
@@ -749,7 +981,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
                 <span className={`${styles.meta} ${styles.year}`}>{project.year}</span>
                 {/* Open while the row plays, and while it's stopped where it is. */}
                 <Credits credits={project.credits} open={openRow === index} />
-                {active === index && <Playhead count={project.images.length} spot={spot} playing={playing} />}
+                {active === index && <Playhead count={project.images.length} spots={spots} playing={playing} />}
               </button>
             </li>
           ))}
@@ -759,10 +991,10 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       <div ref={roomElRef} className={styles.room} aria-hidden="true" />
 
       <div
-        className={`${styles.preview} ${playing ? styles.previewPlaying : ""} ${!current && ambient?.slow ? styles.previewAmbient : ""}`}
+        className={`${styles.preview} ${opened ? styles.previewOpened : ""} ${slow ? styles.previewPlaying : ""}`}
         aria-hidden="true"
       >
-        <Crossfade src={src} playing={playing} />
+        <Crossfade src={src} playing={slow} />
       </div>
     </main>
   );
@@ -1027,11 +1259,45 @@ function useIdle(ms: number) {
   return idle;
 }
 
+/** The playhead's spot, and whoever draws it (Playhead). */
+function createSpots() {
+  let spot: Spot = { pos: 0.5, transition: "none" };
+  const drawing = new Set<(spot: Spot) => void>();
+  let from = spot.pos;
+  let since = 0;
+  /** Where a glide has got to by now. */
+  const at = () => {
+    const ms = Number.parseFloat(spot.transition);
+    return ms > 0 ? from + (spot.pos - from) * Math.min(1, (performance.now() - since) / ms) : spot.pos;
+  };
+  return {
+    now: () => spot,
+    at,
+    set: (next: Spot) => {
+      from = at();
+      since = performance.now();
+      spot = next;
+      for (const draw of drawing) draw(next);
+    },
+    draw: (draw: (spot: Spot) => void) => {
+      drawing.add(draw);
+      return () => {
+        drawing.delete(draw);
+      };
+    },
+  };
+}
+
 /**
  * The playhead on the row's line: a square at the cursor while stopped, a
  * triangle running across the row while playing.
  */
-function Playhead({ count, spot, playing }: { count: number; spot: Spot; playing: boolean }) {
+function Playhead({ count, spots, playing }: { count: number; spots: ReturnType<typeof createSpots>; playing: boolean }) {
+  const [spot, setSpot] = React.useState(spots.now);
+  React.useLayoutEffect(() => {
+    setSpot(spots.now()); // whatever changed between drawing and now
+    return spots.draw(setSpot);
+  }, [spots]);
   return (
     <span
       className={`${styles.playhead} ${playing ? styles.play : styles.stop}`}
@@ -1106,7 +1372,7 @@ function Credits({ credits, open }: { credits: Credit[]; open: boolean }) {
           // biome-ignore lint/suspicious/noArrayIndexKey: credits can repeat, and the list never reorders.
           <React.Fragment key={i}>
             <span className={styles.creditRole}>{credit.role}</span>
-            <span className={styles.creditName}>{credit.name}</span>
+            <span className={`${styles.creditName} ${/[^\s-]{15}/.test(credit.name) ? styles.longWord : ""}`}>{credit.name}</span>
           </React.Fragment>
         ))}
       </span>
@@ -1122,6 +1388,24 @@ function Credits({ credits, open }: { credits: Credit[]; open: boolean }) {
   );
 }
 
+type Layer = {
+  id: number;
+  src: string;
+  /** Not arrived yet: drawn at no opacity, over the picture still showing. */
+  waiting: boolean;
+  /** When it started fading out, or null while it's the picture showing. */
+  left: number | null;
+};
+
+/** The waiting layer is in: it fades up over the ones showing, which leave. */
+const letIn = (id: number) => (prev: Layer[]) =>
+  prev.some((layer) => layer.id === id && layer.waiting)
+    ? prev.map((layer) =>
+        layer.id === id ? { ...layer, waiting: false } : layer.left === null ? { ...layer, left: performance.now() } : layer
+      )
+    : prev;
+const drop = (id: number) => (prev: Layer[]) => prev.filter((layer) => layer.id !== id);
+
 /**
  * Image changes crossfade, after Estudio Além (estudioalem.com), whose loop is
  * Swiper's `fade` effect: images stacked in one place, the incoming fading in
@@ -1129,26 +1413,76 @@ function Credits({ credits, open }: { credits: Credit[]; open: boolean }) {
  * crossfade that keeps the double exposure — the owner tried a cleaner dissolve
  * and preferred this to the lift towards white it caused. While scrubbing it's a
  * quick dissolve that keeps up with the cursor.
+ *
+ * A picture that hasn't arrived yet waits, unseen, and the one before it stays
+ * up until it has (24 Dec): the fades used to start at once, so on a slow
+ * connection the old picture faded out to an empty page. One already loaded
+ * starts its fade straight away, as it always did. One that can't be loaded is
+ * skipped: the picture before it stays.
  */
 function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
-  const [layers, setLayers] = React.useState<{ id: number; src: string; leaving: boolean }[]>([]);
+  const [layers, setLayers] = React.useState<Layer[]>([]);
   const nextId = React.useRef(0);
   const elsRef = React.useRef(new Map<number, HTMLElement>());
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setLayers((prev) => {
-      const top = prev.at(-1);
-      if (top && !top.leaving && top.src === src) return prev;
-      const outgoing = prev.map((layer) => (layer.leaving ? layer : { ...layer, leaving: true }));
-      if (!src) return outgoing;
+      // Only the latest picture asked for may wait.
+      const seen = prev.some((layer) => layer.waiting) ? prev.filter((layer) => !layer.waiting) : prev;
+      const top = seen.at(-1);
+      if (src ? top?.left === null && top.src === src : seen.every((layer) => layer.left !== null)) return seen;
+      if (!src) return seen.map((layer) => (layer.left === null ? { ...layer, left: performance.now() } : layer));
       nextId.current += 1;
-      return [...outgoing, { id: nextId.current, src, leaving: false }].slice(-MAX_LAYERS);
+      return [...seen, { id: nextId.current, src, waiting: true, left: null }].slice(-MAX_LAYERS);
     });
-    // transitionend doesn't fire for a layer that was still invisible when it
-    // started leaving (nothing to fade), so sweep anything left fading out.
-    const sweep = window.setTimeout(() => setLayers((prev) => prev.filter((layer) => !layer.leaving)), FADE_CLEANUP_MS);
-    return () => window.clearTimeout(sweep);
   }, [src]);
+
+  // The waiting layer goes in once its picture is here: before this frame is
+  // drawn if it's already loaded, otherwise when it has arrived and is decoded.
+  const waiting = layers.find((layer) => layer.waiting);
+  const waitingId = waiting?.id;
+  const waitingSrc = waiting?.src;
+  React.useLayoutEffect(() => {
+    if (waitingId === undefined || waitingSrc === undefined) return;
+    const el = elsRef.current.get(waitingId);
+    // A video waits for its still, which stands in until its first frame.
+    let img = el as HTMLImageElement;
+    if (!(el instanceof HTMLImageElement)) {
+      img = new Image();
+      img.src = fileFor(waitingSrc);
+    }
+    if (img.complete && img.naturalWidth > 0) {
+      void el?.offsetWidth; // drawn at nothing first, so it has something to fade up from
+      setLayers(letIn(waitingId));
+      return;
+    }
+    let live = true;
+    const arrived = timeArrival(fileFor(waitingSrc));
+    img.decode().then(
+      () => {
+        if (!live) return;
+        arrived();
+        setLayers(letIn(waitingId));
+      },
+      () => live && setLayers(drop(waitingId))
+    );
+    return () => {
+      live = false;
+    };
+  }, [waitingId, waitingSrc]);
+
+  // transitionend doesn't fire for a layer that was still invisible when it
+  // started leaving (nothing to fade), so sweep anything left fading out.
+  React.useEffect(() => {
+    const first = Math.min(...layers.map((layer) => layer.left ?? Number.POSITIVE_INFINITY));
+    if (first === Number.POSITIVE_INFINITY) return;
+    const gone = (layer: Layer) => layer.left !== null && performance.now() - layer.left >= FADE_CLEANUP_MS;
+    const sweep = window.setTimeout(
+      () => setLayers((prev) => prev.filter((layer) => !gone(layer))),
+      Math.max(0, first + FADE_CLEANUP_MS - performance.now()) + 1
+    );
+    return () => window.clearTimeout(sweep);
+  }, [layers]);
 
   // A slideshow fades its outgoing images over 2s. Stopped mid-fade, they would
   // linger for up to two seconds under the image the cursor brings back,
@@ -1159,7 +1493,7 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
     if (playing) return;
     for (const layer of layers) {
       const el = elsRef.current.get(layer.id);
-      if (!layer.leaving || !el) continue;
+      if (layer.left === null || !el) continue;
       for (const fade of el.getAnimations()) {
         if (!(fade instanceof CSSTransition)) continue;
         const end = Number(fade.effect?.getComputedTiming().endTime ?? 0);
@@ -1168,7 +1502,7 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
         const from = getComputedStyle(el).opacity;
         fade.cancel();
         el.animate([{ opacity: from }, { opacity: 0 }], { duration: SCRUB_FADE_MS, easing: "ease-out" }).onfinish = () =>
-          setLayers((prev) => prev.filter((l) => l.id !== layer.id));
+          setLayers(drop(layer.id));
       }
     }
   }, [playing, layers]);
@@ -1179,12 +1513,10 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
         if (el) elsRef.current.set(layer.id, el);
         else elsRef.current.delete(layer.id);
       },
-      className: `${styles.previewImg} ${layer.leaving ? styles.previewLeaving : ""}`,
+      className: `${styles.previewImg} ${layer.waiting ? styles.previewWaiting : ""} ${layer.left !== null ? styles.previewLeaving : ""}`,
       style: { "--r": ASPECTS.get(layer.src) ?? 0.8 } as React.CSSProperties,
       onTransitionEnd: (e: React.TransitionEvent) => {
-        if (layer.leaving && e.propertyName === "opacity") {
-          setLayers((prev) => prev.filter((l) => l.id !== layer.id));
-        }
+        if (layer.left !== null && e.propertyName === "opacity") setLayers(drop(layer.id));
       },
     };
     // A video plays its looping preview where its still would show, the still
