@@ -323,18 +323,22 @@ export class Composer {
   private rules: Rules;
   /** Whether a picture may be used: downloaded, once enough of them are (texture-manager.ts, stocked). */
   private loaded: (picture: number) => boolean;
+  /** Whether a picture has come, so an image can show it. */
+  private hasCome: (picture: number) => boolean;
 
   constructor(
     shapes: Shape[],
     rules: Rules,
     seed: number,
     loaded: (picture: number) => boolean = () => true,
-    look: "site" | "b" | "c" = "site"
+    look: "site" | "b" | "c" = "site",
+    hasCome: (picture: number) => boolean = () => true
   ) {
     this.kind = look;
     this.shapes = shapes;
     this.rules = rules;
     this.loaded = loaded;
+    this.hasCome = hasCome;
     let a = seed >>> 0;
     this.random = () => {
       a = (a + 0x6d2b79f5) | 0;
@@ -416,9 +420,11 @@ export class Composer {
       if (clear < 0.5 && (run.here || run.gaveWay !== undefined)) run.gaveWay = now;
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
-    const filled = shown.some(({ run }) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS);
+    // One whose picture is still on its way counts: as a visit starts, others came up beside it until the view was full.
+    const there = shown.filter(({ run }) => (run.here || !this.hasCome(run.picture)) && run.clear > 0.5 && run.depth < FOCUS);
+    const filled = there.some(({ run }) => run.middle);
     // Nor should it be down to a single image.
-    this.alone = filled && shown.filter(({ run }) => run.here && run.clear > 0.5 && run.depth < FOCUS).length < 2;
+    this.alone = filled && there.length < 2;
     this.bareSince = filled && !this.alone ? null : (this.bareSince ?? now);
   }
 
@@ -446,28 +452,39 @@ export class Composer {
       }
       return strength;
     }
-    if (run.gaveWay !== undefined && now - run.gaveWay < BACK_AFTER_MS) return Math.min(strength, FAINT);
     const starting = now - (this.began ?? now) < 300;
     const full = this.here >= this.rules.most;
     // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
     const inFog = !this.panning && run.depth > SOLID;
     const slowly = inFog || run.rose !== undefined;
+    const back = run.gaveWay !== undefined && now - run.gaveWay < BACK_AFTER_MS;
+    // Seen before, or just made way, and inside the window by now: it waits out of sight and comes in a
+    // moment late: scrolling back, the same images are there again. Pale, it stood there like a ghost
+    // for as long as the view was full.
+    if (!starting && !run.rose && run.inside && !inFog && (run.seen || back)) {
+      if (back || full || now - this.arrived[2] < TURN_MS || wish < ASKS) return 0;
+      return this.comes(run, strength);
+    }
+    if (back) return Math.min(strength, FAINT);
     if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
     // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (In a pan it
-    // can only come over the edge; else out of the fog too, or from the camera.) One seen before waits for it
-    // and comes in a moment late: scrolling back, the same images are there again.
-    if (!starting && !run.rose && !run.seen && run.inside && !inFog && (this.panning || run.depth > run.whole * 1.15)) {
+    // can only come over the edge; else out of the fog too, or from the camera.)
+    if (!starting && !run.rose && run.inside && !inFog && (this.panning || run.depth > run.whole * 1.15)) {
       run.out = true;
       this.missed = true;
       return FAINT;
     }
     if (full) return FAINT;
     if (!starting && now - this.arrived[2] < TURN_MS) return slowly ? ASKS : FAINT;
+    return this.comes(run, strength);
+  }
+
+  /** It has its turn. From this frame on it's clearly seen, out of the fog and over the edge alike. */
+  private comes(run: Run, strength: number) {
     run.here = true;
     run.seen = true;
     this.here++;
-    this.arrived = [now, this.arrived[0], this.arrived[1]];
-    // From this frame on it's clearly seen, out of the fog and over the edge alike.
+    this.arrived = [this.time, this.arrived[0], this.arrived[1]];
     return Math.max(strength, SEEN);
   }
 
@@ -564,7 +581,7 @@ export class Composer {
     let kind = kinds[0];
     // A visit opens on a view that's neither the emptiest nor the fullest, its scene just come together.
     if (!next) {
-      const middling = [...stretches].sort((a, b) => a.images - b.images).slice(2, 4);
+      const middling = [...stretches].sort((a, b) => a.images - b.images).slice(1, -1);
       kind = middling[Math.floor(this.random() * middling.length)] ?? kind;
     } else {
       for (const s of kinds) {
@@ -816,6 +833,8 @@ export class Composer {
     }
     this.move(back, eye);
     this.done.up = -this.scroll;
+    // The view it opens on: these come as their pictures do, late or not.
+    for (const run of this.runs) if (this.shows(run, run.depth, eye) && run.depth < SOLID) run.seen = true;
   }
 
   /** One more step of what lies ahead that way; false once it's far enough. */

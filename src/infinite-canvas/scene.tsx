@@ -1399,7 +1399,8 @@ function SceneController({
           LAPTOP,
           Math.floor(Math.random() * 4294967296),
           (picture) => !stocked() || isLoaded(media[picture]),
-          LOOK === "start" ? "site" : LOOK
+          LOOK === "start" ? "site" : LOOK,
+          (picture) => isLoaded(media[picture])
         )
       : null
   );
