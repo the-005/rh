@@ -336,6 +336,8 @@ const PASSES = 8;
 const REMEMBERS = 16;
 /** A picture comes again when all others there have been shown since, and never within so many images. */
 const LEAST_APART = 25;
+/** Depths tried between where an image would best land and where it was (landing). */
+const LANDINGS = 12;
 const MOST_RUNS = 4000;
 
 /** Where along the scroll several images come together, which arrangement it is, and which way round. */
@@ -659,6 +661,34 @@ export class Composer {
     this.here++;
     this.arrived = [this.time, this.arrived[0], this.arrived[1]];
     return Math.max(strength, SEEN);
+  }
+
+  /**
+   * How deep an image coming home from its project lands: as near to `wish` as it
+   * can from its own depth without lying over another, with the view centred on it.
+   * Brought nearer onto another's depth, one of the two had to make way (look),
+   * and the image vanished as it landed.
+   */
+  landing(run: Run, wish: number, eye: Eye) {
+    const over = { ...eye, x: run.x, y: run.y };
+    const { behind, air } = this.rules;
+    const free = (depth: number) => {
+      const box = this.box(run, depth, over.x, over.y, over);
+      return this.runs.every((other) => {
+        if (other === run || other.out || other.depth <= other.gone || !this.shows(other, other.depth, over)) return true;
+        const apart = behind * (other.here ? 0.82 : 0.94);
+        if (behind && Math.max(depth, other.depth) > apart * Math.min(depth, other.depth)) return true;
+        const o = this.box(other, other.depth, over.x, over.y, over);
+        const across = ((Math.abs(box.x - o.x) - box.w - o.w) * over.halfX) / over.halfY / 2;
+        const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
+        return Math.max(across, along) > air * 0.8;
+      });
+    };
+    for (let k = 0; k < LANDINGS; k++) {
+      const depth = wish + ((run.depth - wish) * k) / LANDINGS;
+      if (free(depth)) return depth;
+    }
+    return run.depth;
   }
 
   /** How far one coming up in an empty middle has come (rise), from 0 to 1. */

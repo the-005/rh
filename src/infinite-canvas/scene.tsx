@@ -658,10 +658,16 @@ function MediaPlane({
         let zOff = depthNow();
         const homeward = heroTw.mode === "out" && !isRehearsing();
         if (homeward) {
-          const at = clamp(zOff, LAND_NEAR, LAND_FAR);
+          let at = clamp(zOff, LAND_NEAR, LAND_FAR);
+          // The composer's keeps its depth there, and lands clear of the others.
+          if (placed && composer) {
+            const cam = _state.camera as THREE.PerspectiveCamera;
+            const halfY = Math.tan((cam.fov * Math.PI) / 360);
+            const halfX = (halfY * _state.size.width) / _state.size.height;
+            at = composer.landing(placed, Math.max(at, placed.whole), { x: placed.x, y: placed.y, halfX, halfY });
+            placed.depth = at;
+          }
           state.absoluteZOffset += at - zOff;
-          // The composer's keeps its depth there, and moves on from it.
-          if (placed) placed.depth = at;
           zOff = at;
         }
         const slot = slotNow();
