@@ -56,6 +56,11 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** It was put where it's in sight, far off: it may come up there, out of the distance, as others do on a scroll. */
+  emerges?: boolean;
+  /** The side of the middle it's on (above and below it on a phone), and whether it's too small to fill it. */
+  side?: -1 | 1;
+  small?: boolean;
   /** When it had its turn: it fades in from then on. */
   came?: number;
   /** When it had faded away in the fog: it doesn't come straight back out of it. */
@@ -320,6 +325,20 @@ const NEXT_TO = 1.3;
 const CROWDS = 2;
 /** A side covered less than this, as a share of the screen, is empty. */
 const BARE = 0.005;
+/** A drag's landing is composed again when it turns out to lie this much elsewhere… */
+const LANDS_ELSEWHERE = 60;
+/** …with what would have come into sight over this much scroll before. */
+const BEFORE = 300;
+/** From this deep on an image may come up where it stands, out of the distance. */
+const EMERGES = 420;
+/** Covering less of the screen than this, a view hardly holds anything: what it needs doesn't wait its turn, but this
+ *  long after the last. */
+const SCANT = 0.08;
+const NEEDED_AFTER_MS = 120;
+/** One this tall fills an empty side (a share of what carries a view). */
+const FILLS = 0.4;
+/** A side empty for this long gets one. */
+const EMPTY_AFTER_MS = 150;
 /** An image that will be in sight this much further on needs its picture by now: at the top speed that's 0.3 seconds. */
 const SOON = [0, 40, 80, 120, 160];
 /** How many it tries for each place. */
@@ -385,6 +404,12 @@ export class Composer {
   private near: Run[] = [];
   /** How many spares there are, and the scroll they were put there at. */
   private spares = 0;
+  /** The way it last scrolled. */
+  private heading: 1 | -1 = 1;
+  /** After a drag, what would have come in on the way there is still being composed. */
+  private catchesUp = false;
+  /** Where the view is now, while what's composed is for where a drag lands: nothing near may be put in its sight. */
+  private inSightOf: Eye | null = null;
   private restedAt = 0;
   private shape: { halfX: number; halfY: number } | null = null;
   private side = 0;
@@ -415,6 +440,10 @@ export class Composer {
   private panning = false;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
+  /** Which side of the middle is empty now (-1 or 1), if one is, and since when; and whether hardly anything is covered. */
+  private empty = 0;
+  private emptySince: number | null = null;
+  private scant = false;
   /** One holds the middle, and there's no other. */
   private alone = false;
   /** One missed its turn: what's just ahead is composed again, without it. */
@@ -523,6 +552,8 @@ export class Composer {
       const box = this.box(run, run.depth, eye.x, eye.y, eye);
       run.inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
       run.middle = inMiddle(box);
+      run.side = (eye.halfY > eye.halfX ? -box.y : box.x) < 0 ? -1 : 1;
+      run.small = box.h < FILLS * this.rules.carries;
       // Back in the fog it can come out of it again.
       if (run.depth > FOCUS) run.out = false;
       if (run.out) continue;
@@ -557,6 +588,12 @@ export class Composer {
     // Nor should it be down to a single image, or to two small ones (a hard swipe gets ahead of what was composed).
     this.alone = filled && (there.length < 2 || (there.length < 3 && there.every(({ box }) => box.h < this.rules.carries)));
     this.bareSince = filled && !this.alone ? null : (this.bareSince ?? now);
+    if (this.kind === "site") return;
+    const [one, other] = this.halves({ boxes: there.map(({ run, box }) => ({ run, box, close: 1 / run.depth })) }, eye);
+    const empty = one < BARE ? -1 : other < BARE ? 1 : 0;
+    if (!empty || empty !== this.empty) this.emptySince = empty ? now : null;
+    this.empty = empty;
+    this.scant = one + other < SCANT;
   }
 
   /**
@@ -629,7 +666,10 @@ export class Composer {
     if (view.back || (run.faded !== undefined && this.time - run.faded < BACK_AFTER_MS)) return 0;
     if (wish < ASKS || view.full) return 0;
     // Too late to come in: it's in plain sight by now, and nobody has seen it there before.
-    const late = !view.starting && !run.rose && run.inside && !view.inFog && !run.seen;
+    // One the view needs, with a side empty or hardly anything there, comes at once, late or not.
+    const lacks = this.scant || (this.empty !== 0 && run.side === this.empty);
+    const needed = lacks && !run.small && this.time - this.arrived[0] > NEEDED_AFTER_MS;
+    const late = !needed && !run.emerges && !view.starting && !run.rose && run.inside && !view.inFog && !run.seen;
     if (late && (this.panning || run.depth > run.whole * 1.15)) {
       run.out = true;
       this.missed = true;
@@ -637,7 +677,7 @@ export class Composer {
     }
     // Dragged in over the edge it comes with the drag: held back, it came up in the middle of the window.
     const slidesIn = this.panning && !run.inside;
-    if (!view.starting && !slidesIn && this.waits(this.time, run)) return 0;
+    if (!view.starting && !slidesIn && !needed && this.waits(this.time, run)) return 0;
     run.came = this.time;
     this.comes(run, strength);
     return 0;
@@ -857,7 +897,7 @@ export class Composer {
   }
 
   /** How much of the screen is covered, left and right of the middle (above and below it on a phone). */
-  private halves(sample: Sample, eye: Eye): [number, number] {
+  private halves(sample: Pick<Sample, "boxes">, eye: Eye): [number, number] {
     const tall = eye.halfY > eye.halfX;
     const share: [number, number] = [0, 0];
     for (const { box, close } of sample.boxes) {
@@ -960,7 +1000,7 @@ export class Composer {
    */
   compose(
     eye: Eye,
-    going: { scroll: 1 | -1; x: number; y: number; still?: boolean; pace: number },
+    going: { scroll: 1 | -1; x: number; y: number; still?: boolean; pace: number; to?: { x: number; y: number } },
     budget = 1.5,
     now: () => number = () => performance.now()
   ) {
@@ -970,7 +1010,11 @@ export class Composer {
     // Before anything has come into sight the view may still take its shape: on a phone the first frame has the
     // laptop's field of view, and every visit opened on a scene half its size, huddled in the middle.
     if (this.shape && this.arrived[0] === Number.NEGATIVE_INFINITY && !this.sameShape(eye)) this.restart();
-    if (!this.from || Math.hypot(eye.x - this.from.x, eye.y - this.from.y) > PANNED) {
+    if (!going.still) this.heading = going.scroll;
+    if (this.kind !== "site" && this.from) {
+      this.lands(eye, pans > 0 && going.to ? { ...eye, x: going.to.x, y: going.to.y } : eye, pans > 0, over);
+      if (pans > 0) return;
+    } else if (!this.from || Math.hypot(eye.x - this.from.x, eye.y - this.from.y) > PANNED) {
       const first = !this.from && !this.runs.length;
       this.from = { x: eye.x, y: eye.y };
       this.done = { down: this.scroll, up: -this.scroll };
@@ -1008,6 +1052,12 @@ export class Composer {
       this.rise(eye)
     )
       return;
+    // One side empty for a moment, and nothing on its way there: one comes up out of the distance. Not once it has rested.
+    const rested = this.restsSince !== null && this.time - this.restsSince > 400;
+    if (!rested && this.emptySince !== null && this.time - this.emptySince > EMPTY_AFTER_MS && this.rise(eye, this.empty)) {
+      this.emptySince = this.time;
+      return;
+    }
     if (!going.still || Math.abs(this.scroll - this.restedAt) > 1) return;
     // At rest, something to each side, a side at a time.
     this.side = (this.side + 1) % SIDES.length;
@@ -1076,7 +1126,7 @@ export class Composer {
    * pan: one comes up there, out of the fog. It has to do for this view; what nobody has
    * seen yet and would cross it later makes way for it.
    */
-  private rise(eye: Eye): boolean {
+  private rise(eye: Eye, side = 0): boolean {
     if (this.here >= this.rules.most) return false;
     const { sizes } = this.rules;
     const near = this.near;
@@ -1093,6 +1143,13 @@ export class Composer {
         if (picture < 0) return null;
         // Beside the one that's there, or in the middle.
         const reach = this.alone ? 0.7 : 0.36;
+        if (side) {
+          const tall = eye.halfY > eye.halfX;
+          const out = side * this.between(0.25, 0.7);
+          const off = this.between(-0.6, 0.6);
+          const spot = { x: tall ? off : out, y: tall ? -out : off, h: this.between(0.45, 0.85) * this.rules.carries };
+          return this.standing({ scroll: 1 }, 0, eye, spot, this.between(EMERGES - 20, SOLID - 10), picture, true);
+        }
         const spot = {
           x: this.between(-reach, reach),
           y: this.between(-reach, reach),
@@ -1151,7 +1208,9 @@ export class Composer {
   private ahead(scroll: 1 | -1, eye: Eye, far: number): boolean {
     const key = scroll > 0 ? "down" : "up";
     const here = scroll * this.scroll;
-    if (this.done[key] < here) this.done[key] = here;
+    const behind = this.catchesUp && scroll === this.heading;
+    if (this.done[key] < here - (behind ? BEFORE : 0)) this.done[key] = here;
+    if (behind && this.done[key] >= here) this.catchesUp = false;
     // What's being put together comes first, whichever way it lies.
     if (this.group) {
       this.build(eye);
@@ -1505,6 +1564,11 @@ export class Composer {
     for (let i = 0; i < tries; i++) {
       const run = make(noLarge);
       if (!run) continue;
+      run.emerges = false;
+      if (scrolls && !stay && this.inSightOf && from < 0 && run.depth > run.gone && this.shows(run, run.depth, this.inSightOf)) {
+        if (run.depth < EMERGES) continue;
+        run.emerges = true;
+      }
       if (scrolls && !stay) {
         const arrives = this.arrives(run, way.scroll, eye);
         if (arrivals.some((a) => Math.abs(a - arrives) < apart)) continue;
@@ -1821,6 +1885,46 @@ export class Composer {
    * nobody has seen, goes: it's composed anew from here. What stands beside the
    * view stays, to be come upon.
    */
+  /**
+   * Dragged: the place it will land on is composed whole, as a visit's opening is, at every depth and with what comes
+   * next as the gallery scrolls on (25 Dec; the owner: "I really like the initial scroll but as soon as I panned it,
+   * things started to look off"). Until then images were picked one at a time for the drag alone: once it scrolled on,
+   * they shrank into the distance side by side, or flew past with nothing behind them. What can be seen now stays; new
+   * ones wait beyond the window's edge or, far off (EMERGES), come up out of the distance as they do on a scroll.
+   */
+  private lands(eye: Eye, there: Eye, pans: boolean, over: () => boolean) {
+    const from = this.from as { x: number; y: number };
+    if (Math.hypot(there.x - from.x, there.y - from.y) > (pans ? LANDS_ELSEWHERE : PANNED)) {
+      this.from = { x: there.x, y: there.y };
+      this.group = null;
+      this.spares = 0;
+      // What nobody has seen was composed for elsewhere.
+      this.runs = this.runs.filter((run) => run.seen);
+      this.version++;
+      const { heading, scroll } = this;
+      this.done = { down: scroll - (heading > 0 ? BEFORE : 0), up: -scroll - (heading < 0 ? BEFORE : 0) };
+      this.catchesUp = true;
+    }
+    this.inSightOf = eye;
+    if (!pans) return;
+    this.gather(there);
+    while (this.ahead(this.heading, there, 2 * STEP)) if (over()) break;
+    this.gather(eye);
+    // Nor is the middle left empty on the way.
+    const x = there.x - eye.x;
+    const y = there.y - eye.y;
+    const long = Math.hypot(x, y);
+    if (long > 1 && !over()) this.keepsMiddle({ x: x / long, y: y / long }, eye);
+    this.bareSince = null;
+  }
+
+  private keepsMiddle(way: { x: number; y: number }, eye: Eye) {
+    for (let at = 14 + BESIDE_STEP; at <= BESIDE; at += BESIDE_STEP) {
+      const view = this.sample(way, at + 10, eye);
+      if (!view.middle && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10)) return;
+    }
+  }
+
   private panned(eye: Eye) {
     this.group = null;
     const kept: Run[] = [];

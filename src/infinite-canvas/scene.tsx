@@ -148,6 +148,8 @@ const LARGE_FROM_PX = 1500;
 const PANS_BELOW = 0.05;
 /** The composer's images are put in place, and taken away, at most this often. */
 const PLACE_EVERY_MS = 60;
+/** A drag let go glides on for about its speed (a motion frame's) times this. */
+const GLIDES_ON = 1 / VELOCITY_LERP + 1 / (1 - VELOCITY_DECAY);
 /** An image's height, as the lattice's planes take theirs: one object each, so nothing redraws for it. */
 const sizes = new WeakMap<Run, THREE.Vector3>();
 const sizeOf = (run: Run) => {
@@ -1975,6 +1977,8 @@ function SceneController({
           scroll: cameraGridRef.current.down ? (1 as const) : (-1 as const),
           x: sideways ? s.velocity.x : 0,
           y: sideways ? s.velocity.y : 0,
+          // Where it comes to rest if it's let go now.
+          to: sideways ? { x: s.basePos.x + s.velocity.x * GLIDES_ON, y: s.basePos.y + s.velocity.y * GLIDES_ON } : undefined,
           still: Math.abs(depthStep) < 0.001,
           pace,
         };
