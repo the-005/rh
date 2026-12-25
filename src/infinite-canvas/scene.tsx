@@ -66,7 +66,18 @@ import { AS_BEFORE, HOVER_FADES } from "./feel";
 import { COMPOSED, LOOK } from "./look";
 import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
-import { getTexture, holdTexture, isLoaded, largeOf, setPool, uploadTextures, wantNow, wantSoon } from "./texture-manager";
+import {
+  getTexture,
+  holdTexture,
+  isLoaded,
+  largeOf,
+  setPool,
+  stocked,
+  TAKES_LARGE,
+  uploadTextures,
+  wantNow,
+  wantSoon,
+} from "./texture-manager";
 import { askTilt, readTilt, startTilt } from "./tilt";
 import type { ChunkData, InfiniteCanvasProps, MediaItem, PlaneData } from "./types";
 import { drift, forgetLeftBehind, leaveBehind, pickUp, type Spaced, type SpacedState, spaceOut, UNSEEN } from "./spacing";
@@ -399,7 +410,7 @@ function MediaPlane({
   // it, as soon as that's there; until then the usual one. (It waited for it at
   // first, and came up late and pale.)
   const sharpRef = React.useRef<THREE.Texture | null>(null);
-  const sharper = !override && placed?.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
+  const sharper = TAKES_LARGE && !override && placed?.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
   React.useEffect(() => {
     if (!sharper) return;
     const large = largeOf(sharper);
@@ -1387,7 +1398,7 @@ function SceneController({
           media.map(({ width, height, project }) => ({ aspect: width && height ? width / height : 1, project })),
           LAPTOP,
           Math.floor(Math.random() * 4294967296),
-          (picture) => isLoaded(media[picture]),
+          (picture) => !stocked() || isLoaded(media[picture]),
           LOOK === "start" ? "site" : LOOK
         )
       : null

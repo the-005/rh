@@ -307,7 +307,7 @@ export class Composer {
 
   private shapes: Shape[];
   private rules: Rules;
-  /** Whether a picture has been downloaded: those come first, so none is waited for. */
+  /** Whether a picture may be used: downloaded, once enough of them are (texture-manager.ts, stocked). */
   private loaded: (picture: number) => boolean;
 
   constructor(
@@ -611,6 +611,27 @@ export class Composer {
     this.pictures = new Set(this.near.map((run) => run.picture));
   }
 
+  /** A picture for a new image: not used lately, and one that's there already, so none is fetched in the middle of a scroll. */
+  private draw() {
+    let unloaded = -1;
+    let old = -1;
+    let since = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < 30; i++) {
+      const picture = Math.floor(this.random() * this.shapes.length);
+      if (this.pictures.has(picture)) continue;
+      const lately = this.shown.lastIndexOf(picture);
+      if (this.loaded(picture)) {
+        if (lately < 0) return picture;
+        if (lately < since) {
+          since = lately;
+          old = picture;
+        }
+      } else if (lately < 0) unloaded = picture;
+    }
+    // All shown lately: the one that was longest ago.
+    return since < this.shown.length - 25 ? old : unloaded;
+  }
+
   /** Whether a picture was shown lately, or could be seen together with itself. */
   private used(picture: number) {
     return this.shown.includes(picture) || this.pictures.has(picture);
@@ -885,7 +906,8 @@ export class Composer {
 
   private pickFor(shape: Spot["shape"], among?: number[]) {
     for (let i = 0; i < 40; i++) {
-      const picture = among ? among[Math.floor(this.random() * among.length)] : Math.floor(this.random() * this.shapes.length);
+      const picture = among ? among[Math.floor(this.random() * among.length)] : this.draw();
+      if (picture < 0) continue;
       const { aspect } = this.shapes[picture];
       if ((shape === "tall" && aspect > 0.95) || (shape === "wide" && aspect < 1.15) || this.used(picture)) continue;
       return picture;
@@ -1095,8 +1117,8 @@ export class Composer {
     const roll = this.random();
     const size: Size = roll < (noLarge ? 0.5 : 0.08) ? "large" : roll < (noLarge ? 0.72 : 0.5) ? "medium" : "small";
     const kind = rules.sizes[size];
-    const picture = Math.floor(this.random() * this.shapes.length);
-    if (this.used(picture)) return null;
+    const picture = this.draw();
+    if (picture < 0) return null;
     const { aspect } = this.shapes[picture];
     const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
     const width = height * aspect;
@@ -1237,8 +1259,6 @@ export class Composer {
     }
     const project = this.shapes[run.picture].project;
     for (const { run: other } of samples[0].boxes) if (project && this.shapes[other.picture].project === project) cost += 0.8;
-    // Only a slight preference: chosen by that, a phone would go round the few it has.
-    if (!this.loaded(run.picture)) cost += 0.2;
     return cost + this.random() * 0.8;
   }
 

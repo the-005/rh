@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { isGalleryAway, whenImagesMayLoad } from "~/src/splash/hold";
 import { AS_BEFORE } from "./feel";
+import { COMPOSED } from "./look";
 import type { MediaItem } from "./types";
 
 // Getting images to the GPU without stalling a frame (the owner, 7 Nov: the
@@ -22,24 +23,25 @@ const STRIPS = 4;
 // about 250px, and the full copies came to about 1 GB of GPU memory for the
 // 245 images, which a phone can't hold comfortably. Tablets and computers keep
 // the full copy.
-const PHONE_TEXTURE_PX = 512;
+// The composer's images stand up to 42% of a phone's height, some 350px (24 Dec).
+const PHONE_TEXTURE_PX = COMPOSED ? 600 : 512;
 const PHONE =
   (window.matchMedia?.("(pointer: coarse)").matches ?? false) && Math.min(window.screen.width, window.screen.height) < 600;
 
-/** A large image on a phone (composer.ts), shown up to about 360px tall there, at 2 device pixels each. */
-const PHONE_LARGE_PX = 760;
 /** The larger copies of images standing large, by the item they're of. */
 const largeCopies = new WeakMap<MediaItem, MediaItem>();
 const LARGE = "#large";
+/** Whether images standing large take a larger copy: not on a phone, where fetching a second one in a swipe drops frames. */
+export const TAKES_LARGE = !PHONE;
 /**
- * The same image, for standing large (24 Dec): on a computer its 1500px copy,
- * on a phone more of the 1000px one. Only for those: they're twice the memory,
- * so they're let go again some time after they've left (letGo).
+ * The same image, for standing large (24 Dec): its 1500px copy. Only for those:
+ * they're twice the memory, so they're let go again some time after they've left
+ * (holdTexture).
  */
 export const largeOf = (item: MediaItem): MediaItem => {
   let large = largeCopies.get(item);
   if (!large) {
-    large = { ...item, canvasUrl: `${PHONE ? item.canvasUrl : item.midUrl}${LARGE}` };
+    large = { ...item, canvasUrl: `${item.midUrl}${LARGE}` };
     largeCopies.set(item, large);
   }
   return large;
@@ -99,7 +101,7 @@ const isTextureLoaded = (tex: THREE.Texture) => tex.userData.uploaded === true;
 // The size a phone draws an image at: PHONE_TEXTURE_PX on its long side, never enlarged.
 const phoneSize = (item: MediaItem) => {
   const long = Math.max(item.width, item.height);
-  const scale = Math.min(item.canvasUrl.endsWith(LARGE) ? PHONE_LARGE_PX : PHONE_TEXTURE_PX, long) / long;
+  const scale = Math.min(PHONE_TEXTURE_PX, long) / long;
   return { width: Math.max(1, Math.round(item.width * scale)), height: Math.max(1, Math.round(item.height * scale)) };
 };
 
@@ -199,6 +201,7 @@ export const isLoaded = (item: MediaItem) => textureCache.get(item.canvasUrl)?.u
 
 /** A plane on screen (or flying home with a closing project's image) is waiting for this one: it goes next. */
 export const wantNow = (item: MediaItem) => {
+  unhurried.delete(item.canvasUrl);
   const q = queued.get(item.canvasUrl);
   if (q) q.now = true;
 };
@@ -336,6 +339,7 @@ const setUp = (texture: THREE.Texture, bitmap?: boolean) => {
 // The texture is on the GPU: tell the planes waiting on it.
 const done = (key: string, texture: THREE.Texture) => {
   texture.userData.uploaded = true;
+  if (!key.endsWith(LARGE)) onGpu++;
   loadCallbacks.get(key)?.forEach((cb) => {
     try {
       cb(texture);
@@ -395,7 +399,57 @@ const FILL_EVERY_MS = 300;
 const unhurried = new Set<string>();
 let restingSince = 0;
 let filled = 0;
+/**
+ * The composer's stock (24 Dec): as a visit starts, once its first view is in,
+ * this many pictures more, from all projects. New images take those that are
+ * there (composer.ts, draw): fetched as they were needed, in the middle of a
+ * swipe, they cost a phone 10 dropped frames in nine seconds, up to 67ms long.
+ * The lattice had about 170 fetched by then.
+ */
+const STOCK = 100;
+const ENOUGH = 60;
+let onGpu = 0;
+/** Whether enough pictures are there to choose from those alone. */
+export const stocked = () => onGpu >= ENOUGH;
+/** After the stock a phone fetches one at a time in the pauses between swipes: still for this long, this far apart. */
+const PHONE_FILL_AFTER_MS = 220;
+const PHONE_FILL_EVERY_MS = 120;
+/** The pool in an order that jumps from project to project, and still passes by each picture. */
+const inTurn = (n: number) => {
+  const common = (a: number, b: number): number => (b ? common(b, a % b) : a);
+  let jump = Math.max(1, Math.round(pool.length * 0.382));
+  while (common(pool.length, jump) > 1) jump++;
+  return pool[(n * jump) % pool.length];
+};
+function fillStock(moving: boolean) {
+  const now = performance.now();
+  if (moving || !restingSince) restingSince = now;
+  if (!pool.length || !mayLoad || isGalleryAway()) return;
+  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+  // The first view first.
+  if (onGpu < 2) return;
+  const next = () => {
+    while (filled < pool.length && textureCache.has(inTurn(filled).canvasUrl)) filled++;
+    if (filled >= pool.length) return false;
+    const item = inTurn(filled++);
+    unhurried.add(item.canvasUrl);
+    getTexture(item);
+    return true;
+  };
+  if (filled < STOCK) {
+    while (queued.size < 6 && filled < STOCK && next());
+    return;
+  }
+  if (loading || queued.size || ready.length || striping.length) return;
+  if (now - restingSince < (PHONE ? PHONE_FILL_AFTER_MS : FILL_AFTER_MS)) return;
+  next();
+  restingSince = PHONE ? now - PHONE_FILL_AFTER_MS + PHONE_FILL_EVERY_MS : now - FILL_AFTER_MS + FILL_EVERY_MS;
+}
 function fillAtRest(moving: boolean) {
+  if (COMPOSED) {
+    fillStock(moving);
+    return;
+  }
   // Not on a phone, often on mobile data: there, what the scrolling asks for.
   if (PHONE) return;
   const now = performance.now();
@@ -437,7 +491,10 @@ export function uploadTextures(renderer: THREE.WebGLRenderer, moving: boolean) {
     ready.length && (first || ((!moving || AS_BEFORE) && performance.now() - start < UPLOAD_BUDGET_MS));
     first = false
   ) {
-    const { key, texture, image, bitmap } = ready.shift() as (typeof ready)[number];
+    // Nobody waits for the stock: it goes up between the swipes.
+    const at = moving && COMPOSED ? ready.findIndex((r) => !unhurried.has(r.key)) : 0;
+    if (at < 0) return;
+    const { key, texture, image, bitmap } = ready.splice(at, 1)[0];
     texture.image = image;
     setUp(texture, bitmap);
     texture.needsUpdate = true;
