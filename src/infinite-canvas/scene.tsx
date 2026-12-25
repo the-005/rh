@@ -53,6 +53,7 @@ import {
   TOUCH_GLIDE_MIN_MS,
   TOUCH_GLIDE_REACH_MS,
   TOUCH_GLIDE_SHED_MS,
+  TOUCH_PAN_CALM,
   TOUCH_PAN_MAX_MS,
   TOUCH_PAN_PER_PX,
   TOUCH_PAN_REACH_MS,
@@ -227,7 +228,7 @@ const passing = (depth: number, gone: number, whole: number, rest: number, speed
   const nearest = (gone + whole) / 2;
   const half = Math.min((whole - gone) / 2, 4 + 70 * speed);
   const from = nearest - half;
-  const t = clamp((depth - from) / (Math.max(2 * half, (speed * NEAR_PASS_MS) / 2)), 0, 1);
+  const t = clamp((depth - from) / Math.max(2 * half, (speed * NEAR_PASS_MS) / 2), 0, 1);
   return lerp(t * t * (3 - 2 * t), depth > nearest ? 1 : 0, rest);
 };
 
@@ -578,7 +579,8 @@ function MediaPlane({
       const cam = cameraGridRef.current;
       const camera = _state.camera as THREE.PerspectiveCamera;
       const z = depthNow();
-      const reach = z * Math.tan((camera.fov * Math.PI) / 360) + (placed ? Math.max(placed.width, placed.height) / 2 : tuning.maxSize);
+      const reach =
+        z * Math.tan((camera.fov * Math.PI) / 360) + (placed ? Math.max(placed.width, placed.height) / 2 : tuning.maxSize);
       const near =
         (placed !== undefined || inReach(chunkCx - cam.cx, chunkCy - cam.cy, cam.reach)) &&
         z < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY);
@@ -588,7 +590,8 @@ function MediaPlane({
       else if (near && !AS_BEFORE) wantSoon(media);
     }
     if (sharper && !sharpRef.current && state.readyFor === media) wantSoon(largeOf(sharper));
-    if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media) material.map = sharpRef.current;
+    if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media)
+      material.map = sharpRef.current;
     if (!material || !mesh) return;
     // Tell a waiting project page the swap is on screen: this plane's texture is
     // the override's, loaded and bound.
@@ -734,7 +737,8 @@ function MediaPlane({
     if (late < 1) state.since += cam.frameMs;
     const byDepth = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late);
     // The composer's step back where another slides over them, and stay out for a pass they missed (composer.ts).
-    const naturalTarget = !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
+    const naturalTarget =
+      !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -756,7 +760,8 @@ function MediaPlane({
       const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
       // Making way for one that slides over it, it goes at once.
-      if (placed && placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
+      if (placed && placed.clear < state.opacity)
+        state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge. The one under the cursor too (the owner, 24 Dec):
       // kept at full strength, it swelled over most of the window.
@@ -765,7 +770,8 @@ function MediaPlane({
     }
 
     // They come into sight one after another.
-    if (placed && composer && !hidden && !isDimmedPlane(regKey)) state.opacity = composer.show(placed, state.opacity, naturalTarget);
+    if (placed && composer && !hidden && !isDimmedPlane(regKey))
+      state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
@@ -1266,7 +1272,7 @@ type Vec3 = { x: number; y: number; z: number };
  *  along a smoothstep, which starts and ends without a jolt (no sudden
  *  slowing as the fingers lift, no sudden stop), and covers half. */
 const glideShare = (u: number) => u - u ** 3 + u ** 4 / 2;
-/** The same for a pan's speed above the wheel's top speed as the fingers
+/** The same for a pan's speed above TOUCH_PAN_CALM as the fingers
  *  lift: it starts falling at once and settles gently (a cubic ease-out),
  *  covering a quarter, so the pan calms within TOUCH_GLIDE_SHED_MS. */
 const shedShare = (u: number) => (1 - (1 - u) ** 4) / 4;
@@ -1301,7 +1307,7 @@ type ControllerState = {
   touchSamples: (Vec3 & { t: number; dt: number })[];
   lastTouchAt: number;
   /** The glide after the fingers lift: on each axis, the speed it starts at (gallery
-   *  units per millisecond, at most the wheel's top speed) and how long it takes to
+   *  units per millisecond, at most TOUCH_DEPTH_MAX) and how long it takes to
    *  come to rest (0: no glide on that axis), the speed above that which falls away
    *  first (a fast pan's), and how far into it we are, in milliseconds; null when still. */
   glide: { v: Vec3; ms: Vec3; shed: Vec3; t: number } | null;
@@ -1505,12 +1511,10 @@ function SceneController({
     };
 
     // The glide when the last finger lifts: one curve that starts at the speed
-    // the gallery has (through depth never above the wheel's top speed) and
+    // the gallery has (through depth never above TOUCH_DEPTH_MAX) and
     // eases to rest (glideShare), going about as far as the swipe asks: what
     // the fingers moved that the gallery hasn't shown yet, plus their speed's
     // reach (none if they had stopped), in TOUCH_GLIDE_MIN_MS to _MAX_MS.
-    // Through depth a flick asks for far more than the top speed gives in that
-    // time: it goes on by the root of that, so a hard one outlasts a normal one.
     // Until 7 Nov the first part was paid out at full speed and the glide only
     // came in after it, so the gallery braked in a few frames and then crept:
     // "move nicely before coming in to a full stop with some drag" (the owner).
@@ -1530,18 +1534,20 @@ function SceneController({
         const moved = s.velocity[axis] / s.frameMs;
         // Still on this axis: what the fingers moved reaches it the usual way.
         if (Math.abs(moved) < 0.0001) continue;
-        const speed = clamp(moved, -TOUCH_DEPTH_MAX, TOUCH_DEPTH_MAX);
+        const depth = axis === "z";
+        const most = depth ? TOUCH_DEPTH_MAX : TOUCH_PAN_CALM;
+        const speed = clamp(moved, -most, most);
         glide.shed[axis] = moved - speed;
         const fingers = moving ? recent.reduce((sum, p) => sum + p[axis], 0) / time : 0;
-        const depth = axis === "z";
         const reach = depth ? TOUCH_GLIDE_REACH_MS : TOUCH_PAN_REACH_MS;
         const ask = s.touchMove[axis] + fingers * reach;
-        const share = ask / (speed * reach);
-        const length = 2 * reach * (depth && share > 1 && !AS_BEFORE ? Math.sqrt(share) : share);
         glide.v[axis] = speed;
         // The curve covers half its starting speed × its length. Asked the
         // other way (the fingers turned back as they lifted), it just settles.
-        glide.ms[axis] = speed * ask > 0 ? clamp(length, TOUCH_GLIDE_MIN_MS, depth ? TOUCH_GLIDE_MAX_MS : TOUCH_PAN_MAX_MS) : TOUCH_GLIDE_MIN_MS;
+        glide.ms[axis] =
+          speed * ask > 0
+            ? clamp((2 * ask) / speed, TOUCH_GLIDE_MIN_MS, depth ? TOUCH_GLIDE_MAX_MS : TOUCH_PAN_MAX_MS)
+            : TOUCH_GLIDE_MIN_MS;
         s.touchMove[axis] = 0;
       }
       return glide.ms.x || glide.ms.y || glide.ms.z ? glide : null;
@@ -1554,7 +1560,8 @@ function SceneController({
     const onTouchStart = (e: TouchEvent) => {
       restartTouch(Array.from(e.touches) as Touch[]);
       // A touch catches the gallery mid-glide, as it catches an iPhone list.
-      caughtGlide = !AS_BEFORE && s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
+      caughtGlide =
+        !AS_BEFORE && s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
       if (!AS_BEFORE && s.glide) s.touchCarry = s.velocity.z / s.frameMs;
       s.touchSteering = true;
       s.glide = null;
@@ -1789,7 +1796,7 @@ function SceneController({
     // gallery over a couple of frames (TOUCH_SMOOTH_MS, so uneven touch events
     // don't jerk it), and once they lift it glides on from the speed it has,
     // easing to rest (releaseGlide). None of the wheel's lag above applies.
-    // Through depth it never goes faster than the wheel's top speed; what a
+    // Through depth it never goes faster than TOUCH_DEPTH_MAX; what a
     // fast swipe asks for beyond that arrives over the next frames.
     const m = s.touchMove;
     if (!frozen && (s.touchSteering || s.glide || Math.abs(m.x) + Math.abs(m.y) + Math.abs(m.z) > 0.001)) {
@@ -1888,7 +1895,13 @@ function SceneController({
         const { rest, pace } = cameraGridRef.current;
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
         const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
+        composer.look(
+          { ...eye, x: camera.position.x, y: camera.position.y },
+          now,
+          rest > 0.1,
+          hovered,
+          sideways && pace < PANS_BELOW
+        );
         composer.compose(eye, {
           scroll: cameraGridRef.current.down ? 1 : -1,
           x: sideways ? s.velocity.x : 0,
