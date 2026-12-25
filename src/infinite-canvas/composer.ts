@@ -125,7 +125,7 @@ export type Rules = {
 
 export const LAPTOP: Rules = {
   stretches: [
-    { images: 2.2, share: 0.24, from: 420, to: 760 },
+    { images: 2.55, share: 0.24, from: 420, to: 760 },
     { images: 3.2, share: 0.24, from: 420, to: 820 },
     { images: 4.6, share: 0.12, from: 260, to: 460 },
     { images: 6.3, share: 0.2, from: 420, to: 760 },
@@ -150,8 +150,8 @@ export const LAPTOP: Rules = {
 
 export const PHONE: Rules = {
   stretches: [
-    { images: 2.2, share: 0.24, from: 420, to: 760 },
-    { images: 3.2, share: 0.24, from: 420, to: 820 },
+    { images: 2.8, share: 0.24, from: 420, to: 760 },
+    { images: 3.4, share: 0.24, from: 420, to: 820 },
     { images: 4, share: 0.08, from: 200, to: 380 },
     { images: 5.4, share: 0.44, from: 480, to: 860 },
   ],
@@ -179,7 +179,7 @@ const STEP = 12;
 /** …and looks at an image's stay this often. */
 const LOOK = 18;
 /** It makes sure of the middle this many steps further on. */
-const HOLES = 3;
+const HOLES = 4;
 /** Two images arrive at least this far apart (at most three in a quarter second of a brisk scroll). */
 const APART = 24;
 /** Two images this close (a share of the screen's height) count as touching: the farther has made way by then. */
@@ -189,10 +189,10 @@ const GATHERS = 320;
 /** At most three come into sight in this long; the next one waits its turn. */
 const TURN_MS = 280;
 /** Slower than this through depth (units a millisecond) it as good as rests: a brisk scroll is 0.3. */
-const SLOW = 0.06;
+const SLOW = 0.11;
 /** With nothing in the middle for this long, one comes up there, over this long. */
-const RISES_AFTER_MS = 520;
-const RISES_MS = 420;
+const RISES_AFTER_MS = 200;
+const RISES_MS = 300;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
 const ASKS = 0.2;
 /** …and with its turn it's at once this strong: a quarter counts as clearly seen. */
@@ -283,6 +283,8 @@ export class Composer {
   private here = 0;
   /** Since when the gallery has rested, by the clock `look` is given. */
   private restsSince: number | null = null;
+  /** The view goes sideways, and nothing moves in depth to speak of. */
+  private panning = false;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
   /** One missed its turn: what's just ahead is composed again, without it. */
@@ -352,7 +354,8 @@ export class Composer {
    * Marks what can be seen now: those stay. And where a pan slides one over
    * another, the farther makes way: it's gone by the time they touch.
    */
-  look(eye: Eye, now: number, resting = false, held: Run | null = null) {
+  look(eye: Eye, now: number, resting = false, held: Run | null = null, panning = false) {
+    this.panning = panning;
     this.time = now;
     this.restsSince = resting ? (this.restsSince ?? now) : null;
     this.began ??= now;
@@ -391,7 +394,7 @@ export class Composer {
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
       }
       run.clear = clear;
-      if (clear < 0.1 && run.here && run.depth < (resting ? FOCUS : SOLID)) run.out = true;
+      if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
     const filled = shown.some(({ run }) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS);
     this.bareSince = filled ? null : (this.bareSince ?? now);
@@ -406,7 +409,7 @@ export class Composer {
    * place, or its strength to be, some were seen 200ms later, together with
    * others). Nor is one let into a view that's full.
    */
-  show(run: Run, strength: number, wish: number) {
+  show(run: Run, strength: number) {
     const now = this.time;
     if (!run.on || run.out) {
       if (run.here) this.here--;
@@ -414,7 +417,7 @@ export class Composer {
       return run.on ? strength : 0;
     }
     if (run.here) {
-      if (strength < 0.03 && wish < 0.03) {
+      if (strength < 0.04) {
         run.here = false;
         this.here--;
       }
@@ -423,13 +426,12 @@ export class Composer {
     const starting = now - (this.began ?? now) < 300;
     const full = this.here >= this.rules.most;
     // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
-    const scrolls = this.restsSince === null;
-    const inFog = scrolls && run.depth > SOLID;
+    const inFog = !this.panning && run.depth > SOLID;
     const slowly = inFog || run.rose !== undefined;
     if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
-    // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (While the gallery
-    // scrolls it can also come out of the fog, or from the camera; in a pan it can only come over the edge.)
-    if (!starting && !run.rose && run.inside && !inFog && (!scrolls || run.depth > run.whole * 1.15)) {
+    // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (In a pan it
+    // can only come over the edge; else out of the fog too, or from the camera.)
+    if (!starting && !run.rose && run.inside && !inFog && (this.panning || run.depth > run.whole * 1.15)) {
       run.out = true;
       this.missed = true;
       return FAINT;
@@ -684,16 +686,17 @@ export class Composer {
     if (this.runs.some((run) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS)) return false;
     const { sizes } = this.rules;
     const near = this.near;
-    this.near = near.filter((run) => run.on && run.clear > 0.5);
+    // Only what can be seen is in the way.
+    this.near = near.filter((run) => run.here && run.clear > 0.5);
     const added = this.best(
       { scroll: 1 },
       0,
       eye,
-      90,
+      180,
       () => {
         const picture = this.pickFor(undefined);
         if (picture < 0) return null;
-        const spot = { x: this.between(-0.3, 0.3), y: this.between(-0.3, 0.3), h: this.between(sizes.small.to, sizes.medium.to) };
+        const spot = { x: this.between(-0.36, 0.36), y: this.between(-0.36, 0.36), h: this.between(sizes.small.from, sizes.medium.to) };
         return this.standing({ scroll: 1 }, 0, eye, spot, this.between(SOLID - 70, SOLID - 10), picture, true);
       },
       true,
@@ -703,6 +706,8 @@ export class Composer {
     if (!added) return false;
     const risen = this.runs[this.runs.length - 1];
     risen.rose = { at: this.time, over: RISES_MS };
+    // One at a time: until it's there the middle still counts as empty.
+    this.bareSince = this.time;
     risen.seen = true;
     const crosses = (run: Run) => !run.seen && !this.clear(run, eye, [risen]);
     this.runs = this.runs.filter((run) => !crosses(run));

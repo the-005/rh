@@ -107,6 +107,8 @@ const inReach = (dx: number, dy: number, reach: { x: number; y: number }) =>
 const MAKES_WAY_MS = 30;
 /** On a screen this many pixels tall the 1000px copy (a phone's 512px) is too small for an image standing large. */
 const LARGE_FROM_PX = 1500;
+/** Going sideways and through depth slower than this, in units a millisecond, it's a pan. */
+const PANS_BELOW = 0.05;
 /** The composer's images are put in place, and taken away, at most this often. */
 const PLACE_EVERY_MS = 60;
 /** An image's height, as the lattice's planes take theirs: one object each, so nothing redraws for it. */
@@ -747,7 +749,7 @@ function MediaPlane({
     }
 
     // They come into sight one after another.
-    if (placed && composer && !hidden) state.opacity = composer.show(placed, state.opacity, naturalTarget);
+    if (placed && composer && !hidden) state.opacity = composer.show(placed, state.opacity);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
@@ -1840,14 +1842,16 @@ function SceneController({
       composer.setRules(halfY > eye.halfX ? PHONE : LAPTOP);
       composer.move(depthStep, eye);
       if (!frozen) {
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, cameraGridRef.current.rest > 0.1, (hoveredImage?.userData.run as Run | undefined) ?? null);
+        const { rest, pace } = cameraGridRef.current;
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
+        const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
+        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
         composer.compose(eye, {
           scroll: cameraGridRef.current.down ? 1 : -1,
           x: sideways ? s.velocity.x : 0,
           y: sideways ? s.velocity.y : 0,
           still: Math.abs(depthStep) < 0.001,
-          pace: cameraGridRef.current.pace,
+          pace,
         });
       }
       const shown = placedRef.current;
