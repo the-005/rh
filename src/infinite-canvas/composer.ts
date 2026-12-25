@@ -404,15 +404,17 @@ export class Composer {
     }
     const starting = now - (this.began ?? now) < 300;
     const full = !starting && this.here >= this.rules.most;
-    if (strength <= (full ? FAINT : ASKS)) return strength;
+    // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
     const inFog = run.depth > SOLID;
+    const slowly = inFog || run.rose !== undefined;
+    if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
     // It didn't have its turn over the edge and is inside by now: it stays out for this pass.
     if (!starting && !run.rose && run.inside && !inFog && run.depth > run.whole * 1.15) {
       run.out = true;
-      return ASKS;
+      return FAINT;
     }
     if (full) return FAINT;
-    if (!starting && now - this.arrived[2] < TURN_MS) return inFog || run.rose ? ASKS : FAINT;
+    if (!starting && now - this.arrived[2] < TURN_MS) return slowly ? ASKS : FAINT;
     run.here = true;
     run.seen = true;
     this.here++;
