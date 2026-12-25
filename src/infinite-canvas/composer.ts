@@ -182,15 +182,15 @@ const APART = 24;
 const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
-/** At most three come to be seen in this long; the next one waits its turn. */
-const TURN_MS = 285;
-/** From its turn until it's clearly seen takes about this long: over the edge, out of the fog, and coming up in an empty middle (rise). */
-const SEEN_AFTER_MS = { edge: 35, fog: 75, gently: 140 };
+/** At most three come into sight in this long; the next one waits its turn. */
+const TURN_MS = 280;
 /** At rest this long with nothing in the middle, one comes up there, over this long. */
 const RISES_AFTER_MS = 620;
 const RISES_MS = 520;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
-const ASKS = 0.18;
+const ASKS = 0.2;
+/** Over the edge it waits fainter than that, and so does one that finds the view full. */
+const FAINT = 0.08;
 /** An image just beyond the screen's edge (at 1) begins to show here. */
 const EDGE = 1.03;
 /** Panned further than this, what lies ahead is composed anew. */
@@ -268,8 +268,8 @@ export class Composer {
     tries: number;
     before: { shown: number[]; memory: Composer["memory"]; thirds: number[]; ids: number } | null;
   } | null = null;
-  /** When the last few are clearly seen, or will be, in order, and how many are here. */
-  private seenAt: number[] = [];
+  /** When the last three came into sight, the latest first, and how many are here. */
+  private arrived = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   private here = 0;
   /** Since when the gallery has rested, by the clock `look` is given. */
   private restsSince: number | null = null;
@@ -382,56 +382,53 @@ export class Composer {
   }
 
   /**
-   * How strongly an image may show this frame, of how strongly it would. They
-   * arrive one after another: images left at two places can come back at one
-   * moment, a rest puts several out of sight in the fog that the next scroll
-   * brings back, pictures finish loading together. Asked as each is about to be
-   * clearly seen (it was asked by its place at first, and those still waiting for
-   * their picture then came in a bunch all the same). Nor is one let into a view
-   * that's full.
+   * How strongly an image may show this frame. They arrive one after another:
+   * images left at two places can come back at one moment, a rest puts several
+   * out of sight in the fog that the next scroll brings back, pictures finish
+   * loading together. Asked as its strength on screen reaches what can be clearly
+   * seen, so its turn and its coming into sight are one moment (asked by its
+   * place, or its strength to be, some were seen 200ms later, together with
+   * others). Nor is one let into a view that's full.
    */
-  turn(run: Run, wish: number) {
+  show(run: Run, strength: number, wish: number) {
     const now = this.time;
-    if (!run.on) return 0;
-    if (run.out) {
+    if (!run.on || run.out) {
       if (run.here) this.here--;
       run.here = false;
-      return 0;
+      return run.on ? strength : 0;
     }
     if (run.here) {
-      if (wish < 0.03) {
+      if (strength < 0.03 && wish < 0.03) {
         run.here = false;
         this.here--;
-        return wish;
       }
-    } else {
-      if (wish <= ASKS) return wish;
-      const starting = now - (this.began ?? now) < 300;
-      const full = this.here >= this.rules.most;
-      // It didn't have its turn over the edge and is inside by now.
-      if (!starting && !run.rose && run.inside && run.depth < SOLID && run.depth > run.whole * 1.15) {
-        run.out = true;
-        return 0;
-      }
-      const gently = run.rose !== undefined;
-      const seen = now + (gently ? SEEN_AFTER_MS.gently : run.depth > SOLID ? SEEN_AFTER_MS.fog : SEEN_AFTER_MS.edge);
-      const times = [...this.seenAt.filter((time) => Math.abs(time - seen) < TURN_MS), seen].sort((a, b) => a - b);
-      const its = times.indexOf(seen);
-      const crowded = times.some((time, i) => i >= 3 && i - 3 <= its && i >= its && time - times[i - 3] < TURN_MS);
-      if (!starting && (full || crowded)) return run.depth > SOLID ? (full ? 0.08 : ASKS) : 0;
-      this.seenAt = [...this.seenAt, seen].sort((a, b) => a - b).slice(-8);
-      run.here = true;
-      run.seen = true;
-      this.here++;
+      return strength;
     }
-    if (!run.rose) return wish;
-    const t = (now - run.rose.at) / run.rose.over;
-    if (t >= 1) {
-      run.rose = undefined;
-      return wish;
+    const starting = now - (this.began ?? now) < 300;
+    const full = !starting && this.here >= this.rules.most;
+    if (strength <= (full ? FAINT : ASKS)) return strength;
+    const inFog = run.depth > SOLID;
+    // It didn't have its turn over the edge and is inside by now: it stays out for this pass.
+    if (!starting && !run.rose && run.inside && !inFog && run.depth > run.whole * 1.15) {
+      run.out = true;
+      return ASKS;
     }
-    // From what it takes to have asked, so it doesn't leave again at once.
-    return wish * Math.max(0.3, t * t * (3 - 2 * t));
+    if (full) return FAINT;
+    if (!starting && now - this.arrived[2] < TURN_MS) return inFog || run.rose ? ASKS : FAINT;
+    run.here = true;
+    run.seen = true;
+    this.here++;
+    this.arrived = [now, this.arrived[0], this.arrived[1]];
+    return strength;
+  }
+
+  /** How far one coming up in an empty middle has come (rise), from 0 to 1. */
+  rising(run: Run) {
+    if (!run.rose) return 1;
+    const t = (this.time - run.rose.at) / run.rose.over;
+    if (t < 1) return t * t * (3 - 2 * t);
+    run.rose = undefined;
+    return 1;
   }
 
   private box(run: Run, depth: number, x: number, y: number, eye: Eye): Box {

@@ -715,8 +715,8 @@ function MediaPlane({
     const late = AS_BEFORE ? 1 : Math.min(1, state.since / FADE_IN_LATE_MS);
     if (late < 1) state.since += cam.frameMs;
     const byDepth = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late);
-    // The composer's step back where another slides over them, and take turns as they arrive (composer.ts, turn).
-    const naturalTarget = placed && composer ? composer.turn(placed, byDepth * placed.clear) : byDepth;
+    // The composer's step back where another slides over them, and stay out for a pass they missed (composer.ts).
+    const naturalTarget = !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -745,6 +745,9 @@ function MediaPlane({
       if ((!hovered || HOVER_FADES || placed) && absDepth < (placed ? placed.whole : depthFadeNear))
         state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
     }
+
+    // They come into sight one after another.
+    if (placed && composer && !hidden) state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
