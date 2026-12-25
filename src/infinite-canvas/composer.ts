@@ -509,13 +509,19 @@ export class Composer {
     const kinds = stretches.filter((s) => s.images !== next?.images);
     let pick = this.random() * kinds.reduce((t, s) => t + s.share, 0);
     let kind = kinds[0];
-    for (const s of kinds) {
-      kind = s;
-      pick -= s.share;
-      if (pick <= 0) break;
+    // A visit opens on a view that's neither the emptiest nor the fullest, its scene just come together.
+    if (!next) {
+      const middling = [...stretches].sort((a, b) => a.images - b.images).slice(2, 4);
+      kind = middling[Math.floor(this.random() * middling.length)] ?? kind;
+    } else {
+      for (const s of kinds) {
+        kind = s;
+        pick -= s.share;
+        if (pick <= 0) break;
+      }
     }
     const length = this.between(kind.from, kind.to);
-    const from = !next ? -length * this.random() : n > 0 ? next.to : next.from - length;
+    const from = !next ? -length / 2 : n > 0 ? next.to : next.from - length;
     const part = { from, to: from + length, images: kind.images, heart: this.heart(from + length / 2, kind.images) };
     this.plan.set(n, part);
     return part;
