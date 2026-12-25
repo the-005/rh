@@ -191,8 +191,8 @@ const TURN_MS = 300;
 /** Slower than this through depth (units a millisecond) it as good as rests: a brisk scroll is 0.3. */
 const SLOW = 0.11;
 /** With nothing in the middle for this long, one comes up there, over this long. */
-const RISES_AFTER_MS = 200;
-const RISES_MS = 300;
+const RISES_AFTER_MS = 110;
+const RISES_MS = 260;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
 const ASKS = 0.2;
 /** …and with its turn it's at once this strong: a quarter counts as clearly seen. */
@@ -984,7 +984,7 @@ export class Composer {
   private beside(way: { x: number; y: number }, eye: Eye): boolean {
     for (let at = 14; at <= BESIDE; at += BESIDE_STEP) {
       const view = this.sample(way, at + 10, eye);
-      if (!view.middle && at > 50 && view.moving < this.rules.most && this.add(way, at + 10, eye, true)) return true;
+      if (!view.middle && at > 30 && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10)) return true;
       if (view.want - view.n > 0.5 && view.moving < this.rules.most && this.add(way, at, eye, false)) return true;
     }
     return false;
