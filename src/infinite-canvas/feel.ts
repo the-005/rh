@@ -10,10 +10,3 @@ const asked = params.get("feel");
 export const FEEL: "site" | "quick" | "start" = asked === "start" || asked === "quick" ? asked : "site";
 /** The gallery as it was before 23 Dec. */
 export const AS_BEFORE = FEEL === "start";
-/**
- * On trial, for the owner to compare (24 Dec): `?hover=fades` lets the image
- * under the cursor go as the others do when it flies past the camera. As it is,
- * it stays at full strength and swells over more than half the window, in one
- * scroll out of six.
- */
-export const HOVER_FADES = params.get("hover") === "fades";

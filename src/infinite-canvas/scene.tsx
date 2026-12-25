@@ -61,7 +61,7 @@ import {
   WHEEL_SMOOTH_MS,
 } from "./constants";
 import styles from "./style.module.css";
-import { AS_BEFORE, HOVER_FADES } from "./feel";
+import { AS_BEFORE } from "./feel";
 import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
 import { getTexture, isLoaded, setPool, uploadTextures, wantNow, wantSoon } from "./texture-manager";
@@ -118,7 +118,7 @@ const HAZE_STOP_PACE = 0.12;
 
 /** The pointer moved more than this between press and release: a pan, not a click. */
 const CLICK_SLOP_PX = 6;
-/** An image showing less than this can't be clicked. */
+/** An image showing less than this can't be clicked, and the cursor doesn't offer it. */
 const CLICK_MIN_STRENGTH = 0.05;
 
 /** How strongly an image shows against the page: its opacity, less what the fog takes. */
@@ -654,7 +654,7 @@ function MediaPlane({
       hidden || isDimmedPlane(regKey)
         ? 0
         : hovered
-          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (HOVER_FADES ? nearFade : 1)
+          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (AS_BEFORE ? 1 : nearFade)
           : naturalTarget;
     if (AS_BEFORE) {
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
@@ -663,8 +663,9 @@ function MediaPlane({
       const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
       // Passing the camera it goes with its depth, not after it: late, it was
-      // still there, and huge.
-      if ((!hovered || HOVER_FADES) && absDepth < depthFadeNear)
+      // still there, and huge. The one under the cursor too (the owner, 24 Dec):
+      // kept at full strength, it swelled over most of the window.
+      if (absDepth < depthFadeNear)
         state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
     }
 
@@ -1118,6 +1119,9 @@ function Chunk({
  * How visible an image must be for the cursor to offer it. It was 0.15 ("faint
  * ones far off read as empty space"); lowered on 3 Nov so the faint ones can be
  * hovered and brought forward, which the owner couldn't do with one in the middle.
+ * Since 24 Dec it's what a click needs (CLICK_MIN_STRENGTH), the fog counted in:
+ * by opacity alone, one empty spot in fifteen showed a hand for an image nobody
+ * could see. This one is `?feel=start`'s.
  */
 const HOVER_MIN_OPACITY = 0.05;
 /**
@@ -1144,8 +1148,11 @@ function imageUnder(scene: THREE.Scene, camera: THREE.Camera, ndc: { x: number; 
   const hits = hoverRay
     .intersectObjects(scene.children, true)
     .filter(({ object }) => object.userData.clickable && object.visible)
-    .map(({ object }) => ({ object, o: ((object as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity }))
-    .filter(({ o }) => o > HOVER_MIN_OPACITY);
+    .map(({ object }) => ({
+      object,
+      o: AS_BEFORE ? ((object as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity : strengthOf(object, camera),
+    }))
+    .filter(({ o }) => (AS_BEFORE ? o > HOVER_MIN_OPACITY : o >= CLICK_MIN_STRENGTH));
   if (!hits.length) return null;
   const most = Math.max(...hits.map(({ o }) => o));
   return hits.find(({ o }) => o >= most - 0.05)?.object ?? null;
