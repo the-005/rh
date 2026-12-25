@@ -212,12 +212,7 @@ export const wantSoon = (item: MediaItem) => {
 };
 
 function pump() {
-  while (
-    mayLoad &&
-    loading < (isGalleryAway() ? AWAY_LOADS : loadMs < FAST_MS ? FAST_LOADS : MAX_LOADS) &&
-    queued.size &&
-    ready.length + striping.length < MAX_WAITING
-  ) {
+  while (mayLoad && loading < (isGalleryAway() ? AWAY_LOADS : loadMs < FAST_MS ? FAST_LOADS : MAX_LOADS) && queued.size) {
     let next: Queued | undefined;
     for (const q of queued.values()) {
       if (q.now) {
@@ -234,6 +229,8 @@ function pump() {
           break;
         }
     if (!next) return;
+    // One a plane on screen waits for doesn't stand in line behind the stock.
+    if (ready.length + striping.length >= (next.now ? 2 : 1) * MAX_WAITING) return;
     if (galleryMoves && !next.now && loading >= MOVING_LOADS) return;
     queued.delete(next.key);
     loading++;
@@ -352,6 +349,11 @@ const done = (key: string, texture: THREE.Texture) => {
 
 // The next strip of the first computer image waiting to go up.
 const sendStrip = (renderer: THREE.WebGLRenderer) => {
+  // One that's waited for goes before the stock, which can fill the line for two seconds of scrolling (25 Dec).
+  if (striping[0].next === 0) {
+    const first = striping.findIndex((job) => !unhurried.has(job.key));
+    if (first > 0) striping.unshift(striping.splice(first, 1)[0]);
+  }
   const job = striping[0];
   const { texture, strips } = job;
   if (job.next === 0) {
@@ -407,10 +409,8 @@ let filled = 0;
  * The lattice had about 170 fetched by then.
  */
 const STOCK = 160;
-const ENOUGH = 60;
+/** How many are on the GPU. */
 let onGpu = 0;
-/** Whether enough pictures are there to choose from those alone. */
-export const stocked = () => onGpu >= ENOUGH;
 /** After the stock a phone fetches one at a time in the pauses between swipes: still for this long, this far apart. */
 const PHONE_FILL_AFTER_MS = 220;
 const PHONE_FILL_EVERY_MS = 120;

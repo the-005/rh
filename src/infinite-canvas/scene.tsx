@@ -72,7 +72,6 @@ import {
   isLoaded,
   largeOf,
   setPool,
-  stocked,
   TAKES_LARGE,
   uploadTextures,
   wantNow,
@@ -126,7 +125,8 @@ const PLACE_EVERY_MS = 60;
 const sizes = new WeakMap<Run, THREE.Vector3>();
 const sizeOf = (run: Run) => {
   let size = sizes.get(run);
-  if (!size) {
+  // Its size changes only as it takes another picture (composer.ts, standIns), and then it's drawn anew.
+  if (size?.x !== run.width || size.y !== run.height) {
     size = new THREE.Vector3(run.width, run.height, 1);
     sizes.set(run, size);
   }
@@ -1398,7 +1398,7 @@ function SceneController({
           media.map(({ width, height, project }) => ({ aspect: width && height ? width / height : 1, project })),
           rulesFor(KIND, false),
           Math.floor(Math.random() * 4294967296),
-          (picture) => !stocked() || isLoaded(media[picture]),
+          (picture) => isLoaded(media[picture]),
           KIND,
           (picture) => isLoaded(media[picture]),
           AT_ONCE
@@ -1873,7 +1873,7 @@ function SceneController({
       if (now - shown.at > PLACE_EVERY_MS) {
         shown.at = now;
         const next = composer.mounted(eye);
-        const ids = next.map((run) => run.id).join();
+        const ids = next.map((run) => run.key).join();
         if (ids !== shown.ids) {
           shown.ids = ids;
           setPlaced(next);

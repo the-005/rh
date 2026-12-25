@@ -6,8 +6,8 @@
  * as the page opens.
  *
  * `?arrive=1`, `2` or `3`: how many images may come into sight at once
- * (composer.ts, TURNS), to be seen before one is picked. Two for scenes and
- * families, three for the site's own.
+ * (composer.ts, TURNS), to be seen before one is picked. Two in half a second
+ * for scenes and families, three for the site's own.
  */
 import type { AtOnce, Kind } from "./composer";
 import { AS_BEFORE } from "./feel";
