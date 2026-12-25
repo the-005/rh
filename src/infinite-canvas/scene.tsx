@@ -60,10 +60,10 @@ import {
   WHEEL_DEPTH_PER_PX,
   WHEEL_SMOOTH_MS,
 } from "./constants";
-import { Composer, type Eye, FOCUS, FOG_FAR, FOG_NEAR, LAPTOP, PHONE, type Run, throughFog } from "./composer";
+import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
 import styles from "./style.module.css";
 import { AS_BEFORE, HOVER_FADES } from "./feel";
-import { COMPOSED, LOOK } from "./look";
+import { AT_ONCE, COMPOSED, KIND } from "./look";
 import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
 import {
@@ -1396,11 +1396,12 @@ function SceneController({
     COMPOSED
       ? new Composer(
           media.map(({ width, height, project }) => ({ aspect: width && height ? width / height : 1, project })),
-          LAPTOP,
+          rulesFor(KIND, false),
           Math.floor(Math.random() * 4294967296),
           (picture) => !stocked() || isLoaded(media[picture]),
-          LOOK === "start" ? "site" : LOOK,
-          (picture) => isLoaded(media[picture])
+          KIND,
+          (picture) => isLoaded(media[picture]),
+          AT_ONCE
         )
       : null
   );
@@ -1851,7 +1852,7 @@ function SceneController({
     if (composer) {
       const halfY = Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
       const eye: Eye = { x: s.basePos.x, y: s.basePos.y, halfX: (halfY * frame.size.width) / frame.size.height, halfY };
-      composer.setRules(halfY > eye.halfX ? PHONE : LAPTOP);
+      composer.setRules(rulesFor(KIND, halfY > eye.halfX));
       composer.move(depthStep, eye);
       if (!frozen) {
         const { rest, pace } = cameraGridRef.current;
@@ -2080,9 +2081,10 @@ export function InfiniteCanvasScene({
   showTuning = false,
   cameraFov = 60,
   cameraNear = 1,
-  cameraFar = 500,
-  fogNear = COMPOSED ? FOG_NEAR : 240,
-  fogFar = COMPOSED ? FOG_FAR : 480,
+  // Past the fog, or images would pop in where the camera stops seeing.
+  cameraFar = COMPOSED ? Math.max(500, fogOf(KIND).far + 40) : 500,
+  fogNear = COMPOSED ? fogOf(KIND).near : 240,
+  fogFar = COMPOSED ? fogOf(KIND).far : 480,
   backgroundColor = "#ffffff",
   fogColor = "#ffffff",
   splashSrc,

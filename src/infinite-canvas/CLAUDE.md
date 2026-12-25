@@ -21,6 +21,14 @@ The owner, 24 Dec: the gallery felt "scattered", too many images arriving togeth
 - **Sharpness**: on a computer a large image takes its 1500px copy once that's loaded, showing the usual one until then; the last ten are kept (`largeOf`, `holdTexture`). A phone draws every image from one 600px copy (`PHONE_TEXTURE_PX`, 512 in the lattice): fetching a second one in a swipe dropped frames.
 - **Pictures are fetched ahead, never in the middle of a swipe** (`fillStock` in `texture-manager.ts`): once the first view is in, a stock of 160 comes in (the lattice had about 170 by then), and from 60 on (`stocked`) new images only take pictures that are there (`draw`). After that more come in the pauses. Fetched as they were needed, they cost a phone 10 dropped frames in nine seconds, up to 67ms long; none since. A new image takes the picture shown longest ago of a handful (`draw`), so one comes back only once nearly all others that are there have been shown, never within 25 images or near enough to meet itself.
 
+**Scenes and families, tuned (25 Dec).** The owner likes `?look=b` (scenes) and `?look=c` (families) best; `?look=mix` is the two in turn. All three go by their own rules (`rulesFor`, `farther`), the site's own look is as it was. What the owner asked for, and what answers it:
+
+- **"The smallest image, size on fade in, more small", and too many still arrive at once:** they're **seen from farther off** (`fogOf`: 470 to 570 deep, 325 to 405 before; `seeTo`; the camera's `far` goes with it). An image starts smaller there and stays longer, so as many are in view with fewer arriving. The smallest come in at about 43px on a laptop and 34px on a phone (70 and 47 before); at 0.05 of the height some were 26px specks, so it's 0.057.
+- **How many at once** (`TURNS`): two by default, `?arrive=1`, `2` or `3` to compare; the owner picks. One at a time only works because one sees farther: in the old depth it made thin views twice as common.
+- **Thin moments** (two small images and nothing else): a view of one or two holds a large one, or a third comes in (`carries`); with one left in view, or none, the next doesn't wait its full turn, and one may come up out of the fog at a scroll too (`BRISK`).
+- **One image behind another is fine, two stuck together are not:** it may pass behind where it's 1.35 times as deep (`behind`), at most 35% hidden (`hides`), the one behind is the smaller, and only in passing (`PASSES`, 144 units of scroll). A small one before a large one, going along with it, looked stuck even at another depth.
+- **The same photo in two files** (17 in the material) counts as two photos, the owner says; one file is never in view twice.
+
 Everything below about the lattice (chunks, depth phases, XY placement, spacing, the haze, de-confliction) is only what `?look=start` does now.
 
 ### Key modules
