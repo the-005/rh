@@ -4,6 +4,20 @@ Moved word for word from the root `CLAUDE.md` on 18 Dec, so it loads only when w
 
 How the gallery moves through depth (the split, the camera-relative flip) is in the root `CLAUDE.md`, since it's needed everywhere. Related detail elsewhere: **`src/project/CLAUDE.md`** covers code in this folder: the flight into and out of a project (`getHeroTween` in `scene.tsx`, `src/project/transition-origin.ts`), the exit landing already at the cursor's parallax tilt (`setCameraGoal`), the parallax's `mouseleave` re-centring only when the pointer leaves the window (`relatedTarget` null), the canvas pausing under a page (`setCanvasPaused`, the Canvas `frameloop` prop) and the media overrides pinned to a depth cycle (Exit, `transition-origin.ts`, "The canvas stops rendering…"); **`src/splash/CLAUDE.md`** covers the splash plane (`SplashPlane` in `scene.tsx`) and the gallery holding back while it loads (`whenImagesMayLoad` in `texture-manager.ts`, `previewsMayPlay` in `previews.ts`, from `src/splash/hold.ts`); the scene's colours from the settings panel (`SceneColours`) → `src/settings/CLAUDE.md`.
 
+### Since 24 December
+
+A night on how the gallery scrolls. Where this contradicts something further down, this is right. The tests and every experiment, the dropped ones too, are in `/Users/benweiyangwu/rh-gallery-2026-12-24` (`tests/experiments.md`; `phone/run.mjs` checks the phone gallery in one go).
+
+- **`feel.ts`**: which version runs. `?feel=quick` starts and stops sooner; `?feel=start` is the gallery as it was before (`AS_BEFORE` in the code, bugs included). Both go when this ships.
+- **`wheel.ts`** (trackpad and mouse wheel): the speed comes from how fast the fingers move (the pixels of the last `WHEEL_WINDOW_MS` over the time they took) and levels off toward `WHEEL_TOP`. Before, nearly every swipe ran at full speed. It floats, the owner's pick: it glides on for 0.7 to 1.1s after a swipe. **A finger on a phone doesn't come through here**: its glide is `TOUCH_GLIDE_*`.
+- **`spacing.ts`**: the owner's "bundle after a rest". An image whose photo was still loading used to stop at the camera, and the next scroll let 15 to 51 of them in at once; now they keep moving while they load. And images come in at fixed, evenly spaced slots along the scroll, one each (about 16 units apart on a laptop, worked out from `CHUNK_SIZE` and the number of cells in reach). An image changes slot only while nobody can see it, one that has been seen stays within `KEEP` of its place so that scrolling back finds the same view, and swaps keep images clear of each other. The fog moves a little ("haze") when too few or too many are in sight.
+- **`CHUNK_SIZE` (148) and `REACH_SPARE` (46, `utils.ts`) were tuned together**: at 152 uneven arrivals came back in 1 layout in 200. `latticeReach` fits the block of cells to the window; `CHUNK_OFFSETS` is gone.
+- **`pictures.ts`**: never the same photo twice on one screen.
+- **`scene.tsx`**: near the camera an image fades with its depth and by the way it came in (`NEAR_*`, `ARRIVE_*`), the one under the cursor too. A click needs an image that shows at least 5%, the fog counted in (`CLICK_MIN_STRENGTH`), and the hand cursor goes by the same rule. A drag of 6px is no click, except on touch: Safari calls a tap's click a mouse's. A glide ends when the tab was away. Computers draw at 2x, less if frames come late.
+- **`texture-manager.ts`**: photos on screen load first, then those beside the window, then the next ones. At rest computers fetch the remaining ones; phones don't, it cost Lighthouse points.
+- **Phones, measured at 390x844**: images come in evenly, but 12 to 18 are in view at once, a typical one is 9% of the screen wide, and they overlap 25 to 30% of the time (a laptop: 7 to 14, and 6%). Nothing was tuned for phones that night.
+- **Testing**: layouts are random, so one good look proves nothing; `tests/real/` runs `spacing.ts` on thousands of them without a browser. A test that fails once is often the Mac being busy: an empty page freezes for up to 183ms then.
+
 ### Key modules
 
 **`src/infinite-canvas/`** — the core 3D engine:
