@@ -56,6 +56,8 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** When it had faded away in the fog: it doesn't come straight back out of it. */
+  faded?: number;
   /** When it flew past the camera, and which way it was going: a pan can turn it round there (the split). */
   flewBy?: { at: number; away: boolean };
   /** When it last stood behind another that slid over it. */
@@ -394,6 +396,7 @@ export class Composer {
         run.out = false;
         run.rose = undefined;
         run.gaveWay = undefined;
+        run.faded = undefined;
         continue;
       }
       // Turned round as it flew past, by the middle line and not by the scroll, it doesn't come straight back: it blinked.
@@ -455,6 +458,7 @@ export class Composer {
     if (run.here) {
       // Gone. (Not while a project is open: dark, but still here as it closes.)
       if (strength < 0.04 && wish < 0.2) {
+        run.faded = now;
         run.here = false;
         this.here--;
       }
@@ -473,7 +477,7 @@ export class Composer {
       if (back || full || now - this.arrived[2] < TURN_MS || wish < ASKS) return 0;
       return this.comes(run, strength);
     }
-    if (back) return Math.min(strength, FAINT);
+    if (back || (run.faded !== undefined && now - run.faded < BACK_AFTER_MS)) return Math.min(strength, FAINT);
     if (strength <= (full || !slowly ? FAINT : ASKS)) return strength;
     // It didn't have its turn over the edge and is inside by now: it stays out for this pass. (In a pan it
     // can only come over the edge; else out of the fog too, or from the camera.)
