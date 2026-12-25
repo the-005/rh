@@ -134,6 +134,11 @@ export const TOUCH_SMOOTH_MS = 40;
  *  (half the wheel's since it's timed by MOTION_FRAME_MS). A faster swipe still
  *  goes as far, just spread out. */
 export const TOUCH_DEPTH_MAX = MAX_VELOCITY / (1000 / 60);
+/** A finger that catches a glide through depth doesn't cut it: what speed it
+ *  has runs out over about three times this, still under the finger. Cut
+ *  outright, a flick on top of a flick stood still for two frames, until the
+ *  new one had passed TOUCH_AXIS_LOCK_PX, and hard flicking stuttered. */
+export const TOUCH_CATCH_MS = 25;
 /** How far a finger moves before its swipe counts as depth or pan. */
 export const TOUCH_AXIS_LOCK_PX = 8;
 /** After the fingers lift, their speed carries the gallery on through depth

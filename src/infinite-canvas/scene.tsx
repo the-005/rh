@@ -44,6 +44,7 @@ import {
   REST_SETTLE_MS,
   REST_SPEED,
   TOUCH_AXIS_LOCK_PX,
+  TOUCH_CATCH_MS,
   TOUCH_DEPTH_MAX,
   TOUCH_DEPTH_PER_PX,
   TOUCH_FLING_STALE_MS,
@@ -1294,6 +1295,8 @@ type ControllerState = {
   touchSteering: boolean;
   /** What the fingers moved since the last frame, in gallery units (x, y pan; z depth). */
   touchMove: Vec3;
+  /** The speed through depth a caught glide still has, in units per millisecond (TOUCH_CATCH_MS). */
+  touchCarry: number;
   /** Their recent moves, each with the time it took, for the glide's speed. */
   touchSamples: (Vec3 & { t: number; dt: number })[];
   lastTouchAt: number;
@@ -1331,6 +1334,7 @@ const createInitialState = (camZ: number): ControllerState => ({
   touchAxis: null,
   touchSteering: false,
   touchMove: { x: 0, y: 0, z: 0 },
+  touchCarry: 0,
   touchSamples: [],
   lastTouchAt: 0,
   glide: null,
@@ -1551,6 +1555,7 @@ function SceneController({
       restartTouch(Array.from(e.touches) as Touch[]);
       // A touch catches the gallery mid-glide, as it catches an iPhone list.
       caughtGlide = !AS_BEFORE && s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
+      if (!AS_BEFORE && s.glide) s.touchCarry = s.velocity.z / s.frameMs;
       s.touchSteering = true;
       s.glide = null;
       setCursor("grabbing");
@@ -1599,6 +1604,7 @@ function SceneController({
       const touches = Array.from(e.touches) as Touch[];
       if (touches.length === 0) {
         s.glide = releaseGlide();
+        s.touchCarry = 0;
         s.touchSteering = false;
         // An iPhone asks once for the phone's motion (tilt.ts), at the end of
         // the first swipe: the prompt needs a touch, and a tap opens a project.
@@ -1613,6 +1619,7 @@ function SceneController({
       s.touchSteering = false;
       s.glide = null;
       s.touchMove = { x: 0, y: 0, z: 0 };
+      s.touchCarry = 0;
       restartTouch([]);
       setCursor("grab");
     };
@@ -1699,6 +1706,7 @@ function SceneController({
       s.wheel.stop();
       s.wheelMove = 0;
       s.touchMove = { x: 0, y: 0, z: 0 };
+      s.touchCarry = 0;
       s.glide = null;
 
       const goal = getCameraGoal();
@@ -1794,6 +1802,12 @@ function SceneController({
       s.velocity.x = take.x;
       s.velocity.y = take.y;
       s.velocity.z = take.z;
+      if (s.touchCarry) {
+        // Turned back, the finger has it at once.
+        const left = take.z * s.touchCarry < 0 ? 0 : s.touchCarry * Math.exp(-dt / TOUCH_CATCH_MS);
+        if (left) s.velocity.z = clamp(take.z + (s.touchCarry - left) * TOUCH_CATCH_MS, -capZ, capZ);
+        s.touchCarry = Math.abs(left) < 0.002 ? 0 : left;
+      }
       const glide = s.glide;
       if (glide && !s.touchSteering) {
         // Exactly the distance the curve covers in this frame, however long the frame was.
