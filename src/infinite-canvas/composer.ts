@@ -56,6 +56,8 @@ export type Run = {
   out: boolean;
   /** Put to the side of a resting view, in case it's panned: dropped, unseen, once the gallery scrolls instead. */
   spare: boolean;
+  /** When it flew past the camera, and which way it was going: a pan can turn it round there (the split). */
+  flewBy?: { at: number; away: boolean };
   /** When it last stood behind another that slid over it. */
   gaveWay?: number;
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
@@ -386,12 +388,18 @@ export class Composer {
     for (const run of this.runs) {
       run.on = run.depth > run.gone && this.shows(run, run.depth, eye);
       if (!run.on) {
+        if (run.here && run.depth <= run.gone) run.flewBy = { at: now, away: this.away(run, eye) };
         run.clear = 1;
         run.here = false;
         run.out = false;
         run.rose = undefined;
         run.gaveWay = undefined;
         continue;
+      }
+      // Turned round as it flew past, by the middle line and not by the scroll, it doesn't come straight back: it blinked.
+      if (run.flewBy) {
+        if (this.away(run, eye) !== run.flewBy.away) run.gaveWay = run.flewBy.at;
+        run.flewBy = undefined;
       }
       if (run.here) this.here++;
       const box = this.box(run, run.depth, eye.x, eye.y, eye);
