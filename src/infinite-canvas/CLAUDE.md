@@ -15,8 +15,27 @@ A night on how the gallery scrolls. Where this contradicts something further dow
 - **`pictures.ts`**: never the same photo twice on one screen.
 - **`scene.tsx`**: near the camera an image fades with its depth and by the way it came in (`NEAR_*`, `ARRIVE_*`), the one under the cursor too. A click needs an image that shows at least 5%, the fog counted in (`CLICK_MIN_STRENGTH`), and the hand cursor goes by the same rule. A drag of 6px is no click, except on touch: Safari calls a tap's click a mouse's. A glide ends when the tab was away. Computers draw at 2x, less if frames come late.
 - **`texture-manager.ts`**: photos on screen load first, then those beside the window, then the next ones. At rest computers fetch the remaining ones; phones don't, it cost Lighthouse points.
-- **Phones, measured at 390x844**: images come in evenly, but 12 to 18 are in view at once, a typical one is 9% of the screen wide, and they overlap 25 to 30% of the time (a laptop: 7 to 14, and 6%). Nothing was tuned for phones that night.
+- **Phones, measured at 390x844 on that lattice** (`?look=start`): images come in evenly, but 12 to 18 are in view at once, a typical one is 9% of the screen wide, and they overlap 25 to 30% of the time (a laptop: 7 to 14, and 6%). The composer (below) is what changed that.
 - **Testing**: layouts are random, so one good look proves nothing; `tests/real/` runs `spacing.ts` on thousands of them without a browser. A test that fails once is often the Mac being busy: an empty page freezes for up to 183ms then.
+
+### The composer: what the gallery shows (24 Dec, on trial)
+
+The owner, 24 Dec: the gallery felt "scattered", too many images arriving together, everything the same, "all on the edge" and nothing near the centre; it should "change as you go", quiet stretches and fuller ones, and scrolling back is "your trail". Measured, two random views of the lattice below had one image in five in common in place and size: that was the pattern, not a repeat every 900 units.
+
+`composer.ts` places **each image once**, ahead of the view, and never moves it again (so the trail holds by itself). `?look=start` is the lattice as it was, `?look=b` and `?look=c` two other ways to compose (`scenes.ts`: page layouts that come together and drift apart; images of one project travelling together). `look.ts` reads the choice. No three.js in the composer: it runs without a browser, which is how it was tuned (thousands of stops in seconds).
+
+- **Rhythm** (`Rules.stretches`): stretches of 2-3, 4-5 and 6-8 images on a laptop, 2-3, 4 and 5-6 on a phone, a few hundred units long, never the same kind twice running, with a composed scene at the heart of each (`heart`).
+- **Each image is judged over its whole stay** (`judge`): none covers another, the middle ninth of the screen always holds one, one large (over a third of the height, a quarter on a phone) with something half its size, large ones taking turns left, centre and right (top, middle, bottom on a phone), nothing like the last sixteen.
+- **Large images leave over the screen's edge**; one that would dissolve in the middle costs more. None gets taller than 57% of the screen (42% on a phone).
+- **Phones are composed for, not scaled down** (`PHONE`): a phone's view is 2.2 times as tall per unit of depth, which is why every image was tiny there (9% of the height).
+- **At rest the view comes into focus** (`FOCUS`): what's half in the fog settles to there or gone. The fog gets thinner the slower the gallery goes (`throughFog`), so a slow scroll doesn't leave everything pale.
+- **At most three come into sight in any quarter second** (`show`, `TURN_MS`): an image asks as its real strength reaches a fifth. One that misses its turn over the edge stays out for that pass (`out`) instead of coming up inside the window.
+- **Pans**: the sides are composed while panning, and as spares while the view rests (dropped if it's scrolled instead). Where a pan slides one image over another the farther makes way. A pan is prepared exactly where its middle would be empty (`beside`). If the view rests or creeps along with nothing in the middle, or with one image only, one comes up there after 0.11s, over 0.26s, one at a time (`rise`, `RISES_AFTER_MS`, `RISES_MS`).
+- **Under the cursor** an image comes to full strength as before, but goes at the camera like the rest: at these sizes it filled the window.
+- **Sharpness**: on a computer a large image takes its 1500px copy once that's loaded, showing the usual one until then; the last ten are kept (`largeOf`, `holdTexture`). A phone draws every image from one 600px copy (`PHONE_TEXTURE_PX`, 512 in the lattice): fetching a second one in a swipe dropped frames.
+- **Pictures are fetched ahead, never in the middle of a swipe** (`fillStock` in `texture-manager.ts`): once the first view is in, a stock of 100 comes in, and from 60 on (`stocked`) new images only take pictures that are there (`draw`). After that more come in the pauses. Fetched as they were needed, they cost a phone 10 dropped frames in nine seconds, up to 67ms long; none since. No picture is used again within the last 60 images, or near enough to meet itself.
+
+Everything below about the lattice (chunks, depth phases, XY placement, spacing, the haze, de-confliction) is only what `?look=start` does now.
 
 ### Key modules
 
