@@ -44,6 +44,7 @@ import {
   REST_SETTLE_MS,
   REST_SPEED,
   TOUCH_AXIS_LOCK_PX,
+  TOUCH_CATCH_MS,
   TOUCH_DEPTH_MAX,
   TOUCH_DEPTH_PER_PX,
   TOUCH_FLING_STALE_MS,
@@ -52,7 +53,10 @@ import {
   TOUCH_GLIDE_MIN_MS,
   TOUCH_GLIDE_REACH_MS,
   TOUCH_GLIDE_SHED_MS,
+  TOUCH_PAN_CALM,
+  TOUCH_PAN_MAX_MS,
   TOUCH_PAN_PER_PX,
+  TOUCH_PAN_REACH_MS,
   TOUCH_PINCH_PER_PX,
   TOUCH_SMOOTH_MS,
   VELOCITY_DECAY,
@@ -62,7 +66,7 @@ import {
 } from "./constants";
 import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
 import styles from "./style.module.css";
-import { AS_BEFORE, HOVER_FADES } from "./feel";
+import { AS_BEFORE } from "./feel";
 import { AT_ONCE, COMPOSED, KIND } from "./look";
 import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
@@ -149,8 +153,10 @@ const HAZE_STOP_PACE = 0.12;
 
 /** The pointer moved more than this between press and release: a pan, not a click. */
 const CLICK_SLOP_PX = 6;
-/** An image showing less than this can't be clicked. */
+/** An image showing less than this can't be clicked, and the cursor doesn't offer it. */
 const CLICK_MIN_STRENGTH = 0.05;
+/** The last touch stopped a gallery that was still gliding: that's what it was for, so its tap opens nothing (an iPhone list does the same). */
+let caughtGlide = false;
 
 /** How strongly an image shows against the page: its opacity, less what the fog takes. */
 function strengthOf(mesh: THREE.Object3D, camera: THREE.Camera) {
@@ -742,8 +748,7 @@ function MediaPlane({
       hidden || isDimmedPlane(regKey)
         ? 0
         : hovered
-          ? // One of the composer's goes at the camera like the rest: it's up to three times the lattice's size, and would fill the window.
-            naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (HOVER_FADES || placed ? nearFade : 1)
+          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (AS_BEFORE ? 1 : nearFade)
           : naturalTarget;
     if (AS_BEFORE) {
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
@@ -754,8 +759,9 @@ function MediaPlane({
       // Making way for one that slides over it, it goes at once.
       if (placed && placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
       // Passing the camera it goes with its depth, not after it: late, it was
-      // still there, and huge.
-      if ((!hovered || HOVER_FADES || placed) && absDepth < (placed ? placed.whole : depthFadeNear))
+      // still there, and huge. The one under the cursor too (the owner, 24 Dec):
+      // kept at full strength, it swelled over most of the window.
+      if (absDepth < (placed ? placed.whole : depthFadeNear))
         state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
     }
 
@@ -879,6 +885,7 @@ function MediaPlane({
           const { pointerType } = e.nativeEvent as unknown as PointerEvent;
           const touched = pointerType === "touch" || window.matchMedia("(pointer: coarse)").matches;
           if (!AS_BEFORE && !touched && e.delta > CLICK_SLOP_PX) return;
+          if (touched && caughtGlide) return;
           // Nor can an image nobody sees be clicked: lost in the fog it still lay
           // under the pointer, and one click in nine on empty white opened one.
           if (!AS_BEFORE && strengthOf(mesh, e.camera) < CLICK_MIN_STRENGTH) return;
@@ -1214,6 +1221,9 @@ function Chunk({
  * How visible an image must be for the cursor to offer it. It was 0.15 ("faint
  * ones far off read as empty space"); lowered on 3 Nov so the faint ones can be
  * hovered and brought forward, which the owner couldn't do with one in the middle.
+ * Since 24 Dec it's what a click needs (CLICK_MIN_STRENGTH), the fog counted in:
+ * by opacity alone, one empty spot in fifteen showed a hand for an image nobody
+ * could see. This one is `?feel=start`'s.
  */
 const HOVER_MIN_OPACITY = 0.05;
 /**
@@ -1240,8 +1250,11 @@ function imageUnder(scene: THREE.Scene, camera: THREE.Camera, ndc: { x: number; 
   const hits = hoverRay
     .intersectObjects(scene.children, true)
     .filter(({ object }) => object.userData.clickable && object.visible)
-    .map(({ object }) => ({ object, o: ((object as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity }))
-    .filter(({ o }) => o > HOVER_MIN_OPACITY);
+    .map(({ object }) => ({
+      object,
+      o: AS_BEFORE ? ((object as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity : strengthOf(object, camera),
+    }))
+    .filter(({ o }) => (AS_BEFORE ? o > HOVER_MIN_OPACITY : o >= CLICK_MIN_STRENGTH));
   if (!hits.length) return null;
   const most = Math.max(...hits.map(({ o }) => o));
   return hits.find(({ o }) => o >= most - 0.05)?.object ?? null;
@@ -1254,7 +1267,7 @@ type Vec3 = { x: number; y: number; z: number };
  *  along a smoothstep, which starts and ends without a jolt (no sudden
  *  slowing as the fingers lift, no sudden stop), and covers half. */
 const glideShare = (u: number) => u - u ** 3 + u ** 4 / 2;
-/** The same for a pan's speed above the wheel's top speed as the fingers
+/** The same for a pan's speed above TOUCH_PAN_CALM as the fingers
  *  lift: it starts falling at once and settles gently (a cubic ease-out),
  *  covering a quarter, so the pan calms within TOUCH_GLIDE_SHED_MS. */
 const shedShare = (u: number) => (1 - (1 - u) ** 4) / 4;
@@ -1283,11 +1296,13 @@ type ControllerState = {
   touchSteering: boolean;
   /** What the fingers moved since the last frame, in gallery units (x, y pan; z depth). */
   touchMove: Vec3;
+  /** The speed through depth a caught glide still has, in units per millisecond (TOUCH_CATCH_MS). */
+  touchCarry: number;
   /** Their recent moves, each with the time it took, for the glide's speed. */
   touchSamples: (Vec3 & { t: number; dt: number })[];
   lastTouchAt: number;
   /** The glide after the fingers lift: on each axis, the speed it starts at (gallery
-   *  units per millisecond, at most the wheel's top speed) and how long it takes to
+   *  units per millisecond, at most TOUCH_DEPTH_MAX) and how long it takes to
    *  come to rest (0: no glide on that axis), the speed above that which falls away
    *  first (a fast pan's), and how far into it we are, in milliseconds; null when still. */
   glide: { v: Vec3; ms: Vec3; shed: Vec3; t: number } | null;
@@ -1320,6 +1335,7 @@ const createInitialState = (camZ: number): ControllerState => ({
   touchAxis: null,
   touchSteering: false,
   touchMove: { x: 0, y: 0, z: 0 },
+  touchCarry: 0,
   touchSamples: [],
   lastTouchAt: 0,
   glide: null,
@@ -1492,7 +1508,7 @@ function SceneController({
     };
 
     // The glide when the last finger lifts: one curve that starts at the speed
-    // the gallery has (through depth never above the wheel's top speed) and
+    // the gallery has (through depth never above TOUCH_DEPTH_MAX) and
     // eases to rest (glideShare), going about as far as the swipe asks: what
     // the fingers moved that the gallery hasn't shown yet, plus their speed's
     // reach (none if they had stopped), in TOUCH_GLIDE_MIN_MS to _MAX_MS.
@@ -1515,14 +1531,20 @@ function SceneController({
         const moved = s.velocity[axis] / s.frameMs;
         // Still on this axis: what the fingers moved reaches it the usual way.
         if (Math.abs(moved) < 0.0001) continue;
-        const speed = clamp(moved, -TOUCH_DEPTH_MAX, TOUCH_DEPTH_MAX);
+        const depth = axis === "z";
+        const most = depth ? TOUCH_DEPTH_MAX : TOUCH_PAN_CALM;
+        const speed = clamp(moved, -most, most);
         glide.shed[axis] = moved - speed;
         const fingers = moving ? recent.reduce((sum, p) => sum + p[axis], 0) / time : 0;
-        const ask = s.touchMove[axis] + fingers * TOUCH_GLIDE_REACH_MS;
+        const reach = depth ? TOUCH_GLIDE_REACH_MS : TOUCH_PAN_REACH_MS;
+        const ask = s.touchMove[axis] + fingers * reach;
         glide.v[axis] = speed;
         // The curve covers half its starting speed × its length. Asked the
         // other way (the fingers turned back as they lifted), it just settles.
-        glide.ms[axis] = speed * ask > 0 ? clamp((2 * ask) / speed, TOUCH_GLIDE_MIN_MS, TOUCH_GLIDE_MAX_MS) : TOUCH_GLIDE_MIN_MS;
+        glide.ms[axis] =
+          speed * ask > 0
+            ? clamp((2 * ask) / speed, TOUCH_GLIDE_MIN_MS, depth ? TOUCH_GLIDE_MAX_MS : TOUCH_PAN_MAX_MS)
+            : TOUCH_GLIDE_MIN_MS;
         s.touchMove[axis] = 0;
       }
       return glide.ms.x || glide.ms.y || glide.ms.z ? glide : null;
@@ -1535,6 +1557,9 @@ function SceneController({
     const onTouchStart = (e: TouchEvent) => {
       restartTouch(Array.from(e.touches) as Touch[]);
       // A touch catches the gallery mid-glide, as it catches an iPhone list.
+      caughtGlide =
+        !AS_BEFORE && s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
+      if (!AS_BEFORE && s.glide) s.touchCarry = s.velocity.z / s.frameMs;
       s.touchSteering = true;
       s.glide = null;
       setCursor("grabbing");
@@ -1583,6 +1608,7 @@ function SceneController({
       const touches = Array.from(e.touches) as Touch[];
       if (touches.length === 0) {
         s.glide = releaseGlide();
+        s.touchCarry = 0;
         s.touchSteering = false;
         // An iPhone asks once for the phone's motion (tilt.ts), at the end of
         // the first swipe: the prompt needs a touch, and a tap opens a project.
@@ -1597,6 +1623,7 @@ function SceneController({
       s.touchSteering = false;
       s.glide = null;
       s.touchMove = { x: 0, y: 0, z: 0 };
+      s.touchCarry = 0;
       restartTouch([]);
       setCursor("grab");
     };
@@ -1683,6 +1710,7 @@ function SceneController({
       s.wheel.stop();
       s.wheelMove = 0;
       s.touchMove = { x: 0, y: 0, z: 0 };
+      s.touchCarry = 0;
       s.glide = null;
 
       const goal = getCameraGoal();
@@ -1765,7 +1793,7 @@ function SceneController({
     // gallery over a couple of frames (TOUCH_SMOOTH_MS, so uneven touch events
     // don't jerk it), and once they lift it glides on from the speed it has,
     // easing to rest (releaseGlide). None of the wheel's lag above applies.
-    // Through depth it never goes faster than the wheel's top speed; what a
+    // Through depth it never goes faster than TOUCH_DEPTH_MAX; what a
     // fast swipe asks for beyond that arrives over the next frames.
     const m = s.touchMove;
     if (!frozen && (s.touchSteering || s.glide || Math.abs(m.x) + Math.abs(m.y) + Math.abs(m.z) > 0.001)) {
@@ -1778,6 +1806,12 @@ function SceneController({
       s.velocity.x = take.x;
       s.velocity.y = take.y;
       s.velocity.z = take.z;
+      if (s.touchCarry) {
+        // Turned back, the finger has it at once.
+        const left = take.z * s.touchCarry < 0 ? 0 : s.touchCarry * Math.exp(-dt / TOUCH_CATCH_MS);
+        if (left) s.velocity.z = clamp(take.z + (s.touchCarry - left) * TOUCH_CATCH_MS, -capZ, capZ);
+        s.touchCarry = Math.abs(left) < 0.002 ? 0 : left;
+      }
       const glide = s.glide;
       if (glide && !s.touchSteering) {
         // Exactly the distance the curve covers in this frame, however long the frame was.

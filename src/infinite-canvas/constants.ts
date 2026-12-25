@@ -1,4 +1,4 @@
-import { AS_BEFORE, FEEL } from "./feel";
+import { AS_BEFORE, FEEL, TRY_SPEED } from "./feel";
 
 /** One cell of the lattice the images sit in, two in each of its three layers. 160 until 23 Dec: a sixth more
  *  images since, so there are always enough on the way to come into sight one after another (spacing.ts). */
@@ -70,11 +70,13 @@ export const WHEEL_DEPTH_PER_PX = (0.012 * 5) / (1 - VELOCITY_DECAY);
 export const WHEEL_SMOOTH_MS = 40;
 
 // The wheel and the trackpad (wheel.ts; 23 Dec). Chosen by trying thousands of
-// settings against three swipes, gentle, normal and hard: a gentle one's top
-// speed is under half a hard one's (it was 91%), the gallery has moved about 16
-// units 0.1s into a normal one (5), and it rests 0.4 to 0.8s after one ends.
-// `?feel=alt` floats: a softer push, a longer glide, the distances of before 23 Dec.
-const FLOATS = FEEL === "alt";
+// settings against three swipes, gentle, normal and hard, then by the owner's
+// hand (24 Dec): it floats. A gentle swipe's top speed is under half a hard
+// one's (it was 91%), the gallery has moved about 10 units 0.1s into a normal
+// one (5), and it glides on for 0.7 to 1.1s after one ends. `?feel=quick`
+// pushes harder and settles sooner: 16 units, and 0.4 to 0.7s. A finger on a
+// phone doesn't come through here: it has its own glide (TOUCH_*).
+const QUICK = FEEL === "quick";
 /** The speed the hardest flick tends to, in depth units a millisecond (a hard one reaches 0.47; the old limit was 0.384). */
 export const WHEEL_TOP = 0.522;
 /** How the speed grows with the fingers' pace (pixels a millisecond): WHEEL_TOP × (pace ÷ (pace + WHEEL_HALF)) to the power WHEEL_CURVE. */
@@ -83,15 +85,15 @@ export const WHEEL_CURVE = 0.486;
 /** The pace is the pixels of the last this many milliseconds, over the time they took… */
 export const WHEEL_WINDOW_MS = 25;
 /** …evened out over about this long. */
-export const WHEEL_HAND_MS = FLOATS ? 45 : 18;
+export const WHEEL_HAND_MS = QUICK ? 18 : 45;
 /** The gallery picks up speed by at most this much a millisecond, a steady push: 0 to 0.4 in 0.1s. */
-export const WHEEL_PUSH = FLOATS ? 0.0024 : 0.0039;
+export const WHEEL_PUSH = QUICK ? 0.0039 : 0.0024;
 /** …easing in over about this long as it gets there. */
-export const WHEEL_NEAR_MS = FLOATS ? 45 : 23;
+export const WHEEL_NEAR_MS = QUICK ? 23 : 45;
 /** As the fingers slow or lift, its speed falls away over about this long. */
-export const WHEEL_GLIDE_MS = FLOATS ? 560 : 400;
+export const WHEEL_GLIDE_MS = QUICK ? 400 : 560;
 /** …and a little more each millisecond, so it comes to rest instead of creeping. */
-export const WHEEL_SETTLE = FLOATS ? 0.00006 : 0.000085;
+export const WHEEL_SETTLE = QUICK ? 0.000085 : 0.00006;
 
 export const INITIAL_CAMERA_Z = 50;
 /** How far the camera leans toward the cursor (mouse parallax), in world units at a screen edge. */
@@ -105,10 +107,10 @@ export const PARALLAX_AMOUNT = 8;
 // It steers directly, as an iPhone list does (the owner, the same day: "it
 // reacts too slow"): while fingers are down the gallery moves with them, with
 // none of the wheel's lag; when they lift it glides on at their speed and
-// slows down, settling a little sooner than an iPhone list does. Fingers that
+// slows down, over about as long as an iPhone list does. Fingers that
 // stop before lifting stop it, and a touch catches it mid-glide. Then "it
 // feels too fast" and stuttered: depth now moves less per pixel, never
-// goes faster than the wheel's top speed (MAX_VELOCITY a frame), and the
+// goes faster than a top speed (TOUCH_DEPTH_MAX), and the
 // fingers' moves are spread over TOUCH_SMOOTH_MS, since touch events don't
 // arrive in step with frames (some frames got none, some two: the stutter).
 // Then a swipe would "move nicely before coming in to a full stop with some
@@ -127,27 +129,43 @@ export const TOUCH_PINCH_PER_PX = 0.35;
 /** The fingers' moves reach the gallery over about this long (an exponential
  *  follow over a couple of frames, so it still answers at once). */
 export const TOUCH_SMOOTH_MS = 40;
-/** The fastest it goes through depth while touched, in units per millisecond:
- *  the wheel's top speed at 60 frames a second, which the phone was tuned on
- *  (half the wheel's since it's timed by MOTION_FRAME_MS). A faster swipe still
- *  goes as far, just spread out. */
-export const TOUCH_DEPTH_MAX = MAX_VELOCITY / (1000 / 60);
+/** The fastest it goes through depth while touched, in units per millisecond.
+ *  Until 24 Dec it was 0.19, which everything above a gentle swipe ran into: a
+ *  hard flick went 220 units where a laptop's goes 616 ("with finger swipe, it
+ *  can glide farther", the owner). 0.35 went farthest but "feels maybe too
+ *  fast"; here a normal swipe goes as far as it did at 0.35, just calmer. */
+export const TOUCH_DEPTH_MAX = AS_BEFORE ? MAX_VELOCITY / (1000 / 60) : TRY_SPEED || 0.26;
+/** Sideways, what's above this as the fingers lift falls away first (TOUCH_GLIDE_SHED_MS). */
+export const TOUCH_PAN_CALM = MAX_VELOCITY / (1000 / 60);
+/** A finger that catches a glide through depth doesn't cut it: what speed it
+ *  has runs out over about three times this, still under the finger. Cut
+ *  outright, a flick on top of a flick stood still for two frames, until the
+ *  new one had passed TOUCH_AXIS_LOCK_PX, and hard flicking stuttered. */
+export const TOUCH_CATCH_MS = 25;
 /** How far a finger moves before its swipe counts as depth or pan. */
 export const TOUCH_AXIS_LOCK_PX = 8;
-/** After the fingers lift, their speed carries the gallery on about as far as
- *  it goes in this long at that speed: the reach of the glide before 7 Nov,
- *  which slowed ×0.997 a millisecond (UIScrollView's is 0.998). */
-export const TOUCH_GLIDE_REACH_MS = 333;
-/** The glide comes to rest in at most this long, about when the old one
- *  stopped; a swipe that asks to go further stops short. It starts at the
- *  speed the gallery has, so through depth never above the wheel's top
- *  speed, and a fling doesn't race through every image (0.8 units a
- *  millisecond, the first glide's top speed, felt too fast). */
-export const TOUCH_GLIDE_MAX_MS = 1000;
+/** After the fingers lift, their speed carries the gallery on through depth
+ *  about as far as it goes in this long at that speed. It was 333 until 24 Dec:
+ *  "the glide when I lift my finger stops too soon. It's not the same as
+ *  desktop. Desktop feels smooth and floaty now" (the owner). After the fingers
+ *  leave a trackpad the gallery takes 1.4s to rest from a gentle swipe, 2 from a
+ *  normal one and 2.5 from a hard one (macOS runs the swipe out for about a
+ *  second, and it floats on from there); a phone took 0.6 to 0.9. Now it takes
+ *  as long, along the same curve (glideShare). */
+export const TOUCH_GLIDE_REACH_MS = AS_BEFORE ? 333 : 720;
+/** …and it comes to rest in at most this long. It starts at the speed the
+ *  gallery has, so never above TOUCH_DEPTH_MAX, and a fling doesn't race
+ *  through every image (0.8 units a millisecond, the first glide's top speed,
+ *  felt too fast). */
+export const TOUCH_GLIDE_MAX_MS = AS_BEFORE ? 1000 : 2500;
+/** The same sideways, where a pan already takes as long as a drag on a laptop
+ *  does, and went too far for the owner once (TOUCH_GLIDE_SHED_MS). */
+export const TOUCH_PAN_REACH_MS = 333;
+export const TOUCH_PAN_MAX_MS = 1000;
 /** …and takes at least this long, so even a short one eases out. */
 export const TOUCH_GLIDE_MIN_MS = 120;
 /** Sideways the gallery goes as fast as the fingers (it follows them), so a
- *  pan can be well above the wheel's top speed when they lift. Whatever is
+ *  pan can be well above TOUCH_PAN_CALM when they lift. Whatever is
  *  above it falls away over this long, starting at once and settling gently,
  *  and the rest glides out as depth does. Carried on at its own speed, a
  *  fast pan flew off: "the side way pan glides too fast now" (the owner,
