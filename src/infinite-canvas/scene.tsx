@@ -749,7 +749,7 @@ function MediaPlane({
     }
 
     // They come into sight one after another.
-    if (placed && composer && !hidden) state.opacity = composer.show(placed, state.opacity);
+    if (placed && composer && !hidden && !isDimmedPlane(regKey)) state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;

@@ -287,6 +287,8 @@ export class Composer {
   private panning = false;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
+  /** One holds the middle, and there's no other. */
+  private alone = false;
   /** One missed its turn: what's just ahead is composed again, without it. */
   private missed = false;
   private time = 0;
@@ -298,6 +300,8 @@ export class Composer {
   private from: { x: number; y: number } | null = null;
   private memory: { x: number; y: number; h: number; side: number; size: Size }[] = [];
   private shown: number[] = [];
+  /** The pictures of the images near enough to meet a new one. */
+  private pictures = new Set<number>();
   private thirds = [0, 0, 0];
   private plan = new Map<number, { from: number; to: number; images: number; heart: Gathering | null }>();
 
@@ -397,7 +401,9 @@ export class Composer {
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
     const filled = shown.some(({ run }) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS);
-    this.bareSince = filled ? null : (this.bareSince ?? now);
+    // Nor should it be down to a single image.
+    this.alone = filled && shown.filter(({ run }) => run.here && run.clear > 0.5 && run.depth < FOCUS).length < 2;
+    this.bareSince = filled && !this.alone ? null : (this.bareSince ?? now);
   }
 
   /**
@@ -409,7 +415,7 @@ export class Composer {
    * place, or its strength to be, some were seen 200ms later, together with
    * others). Nor is one let into a view that's full.
    */
-  show(run: Run, strength: number) {
+  show(run: Run, strength: number, wish: number) {
     const now = this.time;
     if (!run.on || run.out) {
       if (run.here) this.here--;
@@ -417,7 +423,8 @@ export class Composer {
       return run.on ? strength : 0;
     }
     if (run.here) {
-      if (strength < 0.04) {
+      // Gone. (Not while a project is open: dark, but still here as it closes.)
+      if (strength < 0.04 && wish < 0.2) {
         run.here = false;
         this.here--;
       }
@@ -601,6 +608,12 @@ export class Composer {
         Math.abs(run.x - eye.x) - run.width / 2 < wide &&
         Math.abs(run.y - eye.y) - run.height / 2 < high
     );
+    this.pictures = new Set(this.near.map((run) => run.picture));
+  }
+
+  /** Whether a picture was shown lately, or could be seen together with itself. */
+  private used(picture: number) {
+    return this.shown.includes(picture) || this.pictures.has(picture);
   }
 
   /**
@@ -683,7 +696,6 @@ export class Composer {
    */
   private rise(eye: Eye): boolean {
     if (this.here >= this.rules.most) return false;
-    if (this.runs.some((run) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS)) return false;
     const { sizes } = this.rules;
     const near = this.near;
     // Only what can be seen is in the way.
@@ -696,7 +708,9 @@ export class Composer {
       () => {
         const picture = this.pickFor(undefined);
         if (picture < 0) return null;
-        const spot = { x: this.between(-0.36, 0.36), y: this.between(-0.36, 0.36), h: this.between(sizes.small.from, sizes.medium.to) };
+        // Beside the one that's there, or in the middle.
+        const reach = this.alone ? 0.7 : 0.36;
+        const spot = { x: this.between(-reach, reach), y: this.between(-reach, reach), h: this.between(sizes.small.from, sizes.medium.to) };
         return this.standing({ scroll: 1 }, 0, eye, spot, this.between(SOLID - 70, SOLID - 10), picture, true);
       },
       true,
@@ -873,7 +887,7 @@ export class Composer {
     for (let i = 0; i < 40; i++) {
       const picture = among ? among[Math.floor(this.random() * among.length)] : Math.floor(this.random() * this.shapes.length);
       const { aspect } = this.shapes[picture];
-      if ((shape === "tall" && aspect > 0.95) || (shape === "wide" && aspect < 1.15) || this.shown.includes(picture)) continue;
+      if ((shape === "tall" && aspect > 0.95) || (shape === "wide" && aspect < 1.15) || this.used(picture)) continue;
       return picture;
     }
     return -1;
@@ -920,7 +934,7 @@ export class Composer {
     let among: number[] = [];
     for (let i = 0; i < 12 && among.length < spots.length + 2; i++) {
       const project = this.shapes[Math.floor(this.random() * this.shapes.length)].project;
-      among = this.shapes.flatMap((shape, k) => (shape.project === project && !this.shown.includes(k) ? [k] : []));
+      among = this.shapes.flatMap((shape, k) => (shape.project === project && !this.used(k) ? [k] : []));
     }
     const tall = eye.halfY > eye.halfX;
     const h = tall ? this.between(0.2, 0.26) : this.between(0.28, 0.4);
@@ -1007,7 +1021,7 @@ export class Composer {
     for (let i = 0; i < tries; i++) {
       const run = make(noLarge);
       if (!run) continue;
-      if (scrolls) {
+      if (scrolls && !stay) {
         const arrives = this.arrives(run, way.scroll, eye);
         if (arrivals.some((a) => Math.abs(a - arrives) < apart)) continue;
         // Leaving together would be arriving together on the way back.
@@ -1034,6 +1048,7 @@ export class Composer {
     this.runs.push(best);
     if (this.near !== this.runs) this.near.push(best);
     if (this.runs.length > MOST_RUNS) this.forget(eye);
+    this.pictures.add(best.picture);
     this.shown.push(best.picture);
     if (this.shown.length > PICTURES_APART) this.shown.shift();
     this.remember(best, eye);
@@ -1081,7 +1096,7 @@ export class Composer {
     const size: Size = roll < (noLarge ? 0.5 : 0.08) ? "large" : roll < (noLarge ? 0.72 : 0.5) ? "medium" : "small";
     const kind = rules.sizes[size];
     const picture = Math.floor(this.random() * this.shapes.length);
-    if (this.shown.includes(picture)) return null;
+    if (this.used(picture)) return null;
     const { aspect } = this.shapes[picture];
     const height = this.between(kind.from, kind.to) * 600 * eye.halfY;
     const width = height * aspect;
