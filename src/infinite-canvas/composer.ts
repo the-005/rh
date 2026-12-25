@@ -188,11 +188,15 @@ const TOUCHING = 0.004;
 const GATHERS = 320;
 /** At most three come into sight in this long; the next one waits its turn. */
 const TURN_MS = 280;
-/** At rest this long with nothing in the middle, one comes up there, over this long. */
+/** Slower than this through depth (units a millisecond) it as good as rests: a brisk scroll is 0.3. */
+const SLOW = 0.06;
+/** With nothing in the middle for this long, one comes up there, over this long. */
 const RISES_AFTER_MS = 620;
 const RISES_MS = 520;
 /** An image asks for its turn as it comes to show this strongly; until it has it, it stays there. */
 const ASKS = 0.2;
+/** …and with its turn it's at once this strong: a quarter counts as clearly seen. */
+const SEEN = 0.26;
 /** Over the edge it waits fainter than that, and so does one that finds the view full. */
 const FAINT = 0.08;
 /** Panned further than this, what lies ahead is composed anew. */
@@ -279,6 +283,8 @@ export class Composer {
   private here = 0;
   /** Since when the gallery has rested, by the clock `look` is given. */
   private restsSince: number | null = null;
+  /** Since when nothing has held the middle, not counting pans. */
+  private bareSince: number | null = null;
   private time = 0;
   private began: number | null = null;
   private nextId = 1;
@@ -385,6 +391,8 @@ export class Composer {
       run.clear = clear;
       if (clear < 0.1 && run.here && run.depth < (resting ? FOCUS : SOLID)) run.out = true;
     }
+    const filled = shown.some(({ run }) => run.here && run.middle && run.clear > 0.5 && run.depth < FOCUS);
+    this.bareSince = filled ? null : (this.bareSince ?? now);
   }
 
   /**
@@ -411,7 +419,7 @@ export class Composer {
       return strength;
     }
     const starting = now - (this.began ?? now) < 300;
-    const full = !starting && this.here >= this.rules.most;
+    const full = this.here >= this.rules.most;
     // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
     const scrolls = this.restsSince === null;
     const inFog = scrolls && run.depth > SOLID;
@@ -429,7 +437,8 @@ export class Composer {
     run.seen = true;
     this.here++;
     this.arrived = [now, this.arrived[0], this.arrived[1]];
-    return strength;
+    // From this frame on it's clearly seen, out of the fog and over the edge alike.
+    return Math.max(strength, SEEN);
   }
 
   /** How far one coming up in an empty middle has come (rise), from 0 to 1. */
@@ -593,7 +602,7 @@ export class Composer {
    * Composes what lies ahead, for at most this long (milliseconds). `going` is
    * where the view is heading, so that comes first.
    */
-  compose(eye: Eye, going: { scroll: 1 | -1; x: number; y: number; still?: boolean }, budget = 1.5, now: () => number = () => performance.now()) {
+  compose(eye: Eye, going: { scroll: 1 | -1; x: number; y: number; still?: boolean; pace: number }, budget = 1.5, now: () => number = () => performance.now()) {
     const started = now();
     const over = () => now() - started > budget;
     const pans = Math.hypot(going.x, going.y);
@@ -617,8 +626,13 @@ export class Composer {
     for (const scroll of going.scroll > 0 ? ([1, -1] as const) : ([-1, 1] as const)) {
       while (this.ahead(scroll, eye, far)) if (over()) return;
     }
-    if (!going.still || pans > 0 || Math.abs(this.scroll - this.restedAt) > 1) return;
-    if (this.restsSince !== null && this.time - this.restsSince > RISES_AFTER_MS && this.rise(eye)) return;
+    if (pans > 0) {
+      this.bareSince = null;
+      return;
+    }
+    // At rest, or creeping along: nothing in the middle for a while, and one comes up there.
+    if (going.pace < SLOW && this.bareSince !== null && this.time - this.bareSince > RISES_AFTER_MS && this.rise(eye)) return;
+    if (!going.still || Math.abs(this.scroll - this.restedAt) > 1) return;
     // At rest, something to each side, a side at a time.
     this.side = (this.side + 1) % SIDES.length;
     this.beside(SIDES[this.side], eye);
@@ -654,8 +668,8 @@ export class Composer {
   }
 
   /**
-   * The view came to rest with nothing in its middle, as it can after a pan: one
-   * comes up there, out of the fog. It has to do for this view; what nobody has
+   * The view rests, or creeps along, with nothing in its middle, as it can after a
+   * pan: one comes up there, out of the fog. It has to do for this view; what nobody has
    * seen yet and would cross it later makes way for it.
    */
   private rise(eye: Eye): boolean {

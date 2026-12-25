@@ -1847,6 +1847,7 @@ function SceneController({
           x: sideways ? s.velocity.x : 0,
           y: sideways ? s.velocity.y : 0,
           still: Math.abs(depthStep) < 0.001,
+          pace: cameraGridRef.current.pace,
         });
       }
       const shown = placedRef.current;
