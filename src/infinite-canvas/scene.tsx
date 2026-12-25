@@ -1415,7 +1415,8 @@ function SceneController({
           LAPTOP,
           Math.floor(Math.random() * 4294967296),
           (picture) => !stocked() || isLoaded(media[picture]),
-          LOOK === "start" ? "site" : LOOK
+          LOOK === "start" ? "site" : LOOK,
+          (picture) => isLoaded(media[picture])
         )
       : null
   );
@@ -1891,13 +1892,15 @@ function SceneController({
         const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
         const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
         composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
-        composer.compose(eye, {
-          scroll: cameraGridRef.current.down ? 1 : -1,
+        const going = {
+          scroll: cameraGridRef.current.down ? (1 as const) : (-1 as const),
           x: sideways ? s.velocity.x : 0,
           y: sideways ? s.velocity.y : 0,
           still: Math.abs(depthStep) < 0.001,
           pace,
-        });
+        };
+        // By the frame's length, 1.5ms of a 120Hz one: with slow frames it fell behind, and the middle was empty.
+        composer.compose(eye, going, Math.min(6, 0.18 * dt));
       }
       const shown = placedRef.current;
       if (now - shown.at > PLACE_EVERY_MS) {
