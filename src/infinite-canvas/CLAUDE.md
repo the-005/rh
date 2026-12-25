@@ -4,6 +4,24 @@ Moved word for word from the root `CLAUDE.md` on 18 Dec, so it loads only when w
 
 How the gallery moves through depth (the split, the camera-relative flip) is in the root `CLAUDE.md`, since it's needed everywhere. Related detail elsewhere: **`src/project/CLAUDE.md`** covers code in this folder: the flight into and out of a project (`getHeroTween` in `scene.tsx`, `src/project/transition-origin.ts`), the exit landing already at the cursor's parallax tilt (`setCameraGoal`), the parallax's `mouseleave` re-centring only when the pointer leaves the window (`relatedTarget` null), the canvas pausing under a page (`setCanvasPaused`, the Canvas `frameloop` prop) and the media overrides pinned to a depth cycle (Exit, `transition-origin.ts`, "The canvas stops rendering…"); **`src/splash/CLAUDE.md`** covers the splash plane (`SplashPlane` in `scene.tsx`) and the gallery holding back while it loads (`whenImagesMayLoad` in `texture-manager.ts`, `previewsMayPlay` in `previews.ts`, from `src/splash/hold.ts`); the scene's colours from the settings panel (`SceneColours`) → `src/settings/CLAUDE.md`.
 
+### The composer: what the gallery shows (24 Dec, on trial)
+
+The owner, 24 Dec: the gallery felt "scattered", too many images arriving together, everything the same, "all on the edge" and nothing near the centre; it should "change as you go", quiet stretches and fuller ones, and scrolling back is "your trail". Measured, two random views of the lattice below had one image in five in common in place and size: that was the pattern, not a repeat every 900 units.
+
+`composer.ts` places **each image once**, ahead of the view, and never moves it again (so the trail holds by itself). `?look=start` is the lattice as it was, `?look=b` and `?look=c` two other ways to compose (`scenes.ts`: page layouts that come together and drift apart; images of one project travelling together). `look.ts` reads the choice. No three.js in the composer: it runs without a browser, which is how it was tuned (thousands of stops in seconds).
+
+- **Rhythm** (`Rules.stretches`): stretches of 2-3, 4-5 and 6-8 images on a laptop, 2-3, 4 and 5-6 on a phone, a few hundred units long, never the same kind twice running, with a composed scene at the heart of each (`heart`).
+- **Each image is judged over its whole stay** (`judge`): none covers another, the middle ninth of the screen always holds one, one large (over a third of the height, a quarter on a phone) with something half its size, large ones taking turns left, centre and right (top, middle, bottom on a phone), nothing like the last sixteen.
+- **Large images leave over the screen's edge**; one that would dissolve in the middle costs more. None gets taller than 57% of the screen (42% on a phone).
+- **Phones are composed for, not scaled down** (`PHONE`): a phone's view is 2.2 times as tall per unit of depth, which is why every image was tiny there (9% of the height).
+- **At rest the view comes into focus** (`FOCUS`): what's half in the fog settles to there or gone. The fog gets thinner the slower the gallery goes (`throughFog`), so a slow scroll doesn't leave everything pale.
+- **At most three come into sight in any quarter second** (`show`, `TURN_MS`): an image asks as its real strength reaches a fifth. One that misses its turn over the edge stays out for that pass (`out`) instead of coming up inside the window.
+- **Pans**: the sides are composed while panning, and as spares while the view rests (dropped if it's scrolled instead). Where a pan slides one image over another the farther makes way. If the view rests with nothing in the middle, one comes up there after 0.6s (`rise`).
+- **Under the cursor** an image comes to full strength as before, but goes at the camera like the rest: at these sizes it filled the window.
+- **Sharpness**: a large image takes its 1500px copy (on a phone 760px of the 1000px one) once that's loaded, showing the usual one until then; the last ten are kept (`largeOf`, `holdTexture`).
+
+Everything below about the lattice (chunks, depth phases, XY placement, spacing, the haze, de-confliction) is only what `?look=start` does now.
+
 ### Key modules
 
 **`src/infinite-canvas/`** — the core 3D engine:
