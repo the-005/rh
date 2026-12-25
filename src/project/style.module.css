@@ -31,6 +31,10 @@
   border: none;
   color: var(--ink, #ffffff);
   mix-blend-mode: difference;
+  /* A button is in Arial unless told otherwise. It was the only text here that
+     isn't in the site's font, and the page stood still after the click while
+     the Mac looked Arial up: up to a second when it was busy. */
+  font-family: var(--font-sans);
   font-size: var(--font-size);
   line-height: 1;
   cursor: pointer;
@@ -94,6 +98,25 @@
   /* Each image is masked to its own frame, so it rises into the row from its
      bottom edge instead of showing below it. */
   overflow: hidden;
+}
+
+/* One pixel behind the clicked image, where the others are drawn once at the
+   size the zoom takes them to (index.tsx). */
+.warm {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.warm img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
 }
 
 /* Holding the strip (or pinching it) shows all of it, as it arrived: this is

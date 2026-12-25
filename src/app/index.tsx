@@ -6,7 +6,7 @@ import { IndexPage } from "~/src/index-page";
 import { InfiniteCanvas } from "~/src/infinite-canvas";
 import { BEAT_MS, growGallery, hideGallery, INDEX_OUT_MS, setBehindPage, shrinkGallery } from "~/src/infinite-canvas/view-shrink";
 import type { MediaItem } from "~/src/infinite-canvas/types";
-import { setPendingTransition } from "~/src/project/transition-origin";
+import { releaseTransition, setPendingTransition } from "~/src/project/transition-origin";
 import { ResearchPage } from "~/src/research";
 import { SettingsPanel } from "~/src/settings";
 import { SplashVideo } from "~/src/splash";
@@ -20,8 +20,23 @@ const ALL_MEDIA: MediaItem[] = MEDIA;
 // fetched as the app first draws (20 Dec): bundled with the app it was 33KB
 // more for the first paint to wait for, 1.3s to 1.6s on a phone's connection.
 // By the time an image can be clicked it's long in.
-const loadProjectPage = () => import("~/src/project");
-const ProjectPage = React.lazy(() => loadProjectPage().then((m) => ({ default: m.ProjectPage })));
+type ProjectModule = { default: (typeof import("~/src/project"))["ProjectPage"] };
+let projectModule: ProjectModule | null = null;
+const loadProjectPage = () =>
+  import("~/src/project").then((m) => {
+    projectModule = { default: m.ProjectPage };
+    return projectModule;
+  });
+// Once it's in, it's handed over on the spot, not through a promise. React
+// can't see that a promise is already settled: the first image clicked in a
+// visit showed the (empty) fallback, and React holds what follows a fallback
+// back for 300ms, so the flight set off a third of a second after the click.
+const ProjectPage = React.lazy(() => {
+  const loaded = projectModule;
+  if (!loaded) return loadProjectPage();
+  // biome-ignore lint/suspicious/noThenProperty: React only calls then(), and this one answers at once.
+  return { then: (use: (m: ProjectModule) => void) => use(loaded) } as unknown as Promise<ProjectModule>;
+});
 
 const VIEW_PATHS: Record<View, string> = { gallery: "/", index: "/index", research: "/research", about: "/about" };
 
@@ -46,6 +61,16 @@ export function App() {
     const m = location.match(/^\/project\/([^/]+)$/);
     return m ? decodeURIComponent(m[1]) : null;
   }, [location]);
+
+  // The page itself follows a moment after its address, in pieces between
+  // frames instead of all inside the click (React's deferred value): the
+  // flight's first frames are its fastest.
+  const openId = React.useDeferredValue(projectId);
+  // No project any more: the gallery takes input again. The page sees to that as
+  // it goes, but Back can be pressed after the click and before there's a page.
+  React.useEffect(() => {
+    if (!projectId) releaseTransition();
+  }, [projectId]);
 
   // The index, research and about are routes, so they survive a reload and the back button.
   const view: View = (Object.keys(VIEW_PATHS) as View[]).find((v) => VIEW_PATHS[v] === location) ?? "gallery";
@@ -145,7 +170,7 @@ export function App() {
       {view === "research" && !projectId && <ResearchPage />}
       {view === "about" && !projectId && <AboutPage />}
       {view === "index" && !projectId && <IndexPage leaving={leavingIndex} />}
-      {projectId && (
+      {projectId && openId === projectId && (
         <React.Suspense fallback={null}>
           <ProjectPage key={projectId} id={projectId} onClose={() => navigate("/")} />
         </React.Suspense>

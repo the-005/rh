@@ -23,6 +23,9 @@ interface HeroTween {
   durationMs: number;
   /** "in" — canvas to the page. "out" — back to the plane's own canvas slot. */
   mode: "in" | "out";
+  /** The page had taken the image over when this began, so it's at full strength
+   *  whatever the plane last drew. */
+  handed: boolean;
   done: boolean;
   onArrive: (() => void) | null;
 }
@@ -41,13 +44,25 @@ interface CameraGoal {
 let staged: string | null = null;
 let pending: PendingTransition | null = null;
 let heroTween: HeroTween | null = null;
-let hiddenKey: string | null = null;
+/** The plane that flies, and the one that's hidden; "" for none. */
+let heroKey = "";
+let hiddenKey = "";
+/** The one just clicked, until it flies. */
+let openingKey = "";
 /** True from click until the project page fully releases the canvas: freezes
  *  input, dims non-hero planes, and tints the scene background. */
 let active = false;
 /** On the way home, set once the rest of the canvas may fade back in, before
  *  the plane lands (the page decides when). */
 let returning = false;
+/** The other planes fade out for the one that flies (isDimmedPlane). */
+let dimming = false;
+/** After every change of the above. Every plane asks about them every frame,
+ *  so what it asks is one comparison, the same with a flight and without. */
+function settle(): void {
+  heroKey = heroTween?.key ?? "";
+  dimming = active && !returning && heroTween !== null;
+}
 let cameraGoal: CameraGoal | null = null;
 
 /**
@@ -58,8 +73,8 @@ let cameraGoal: CameraGoal | null = null;
  */
 const mediaOverrides = new Map<string, { item: MediaItem; cycle: number | null }>();
 let swapWaiter: { key: string; item: MediaItem; onReady: () => void } | null = null;
-/** Where the plane flying home is on screen this frame, so the page's row can
- *  keep hugging it as it shrinks. */
+/** Where the flying plane is on screen this frame, so a page closed before it
+ *  has landed can send it back from there. */
 let heroScreenRect: TransitionRect | null = null;
 
 export function setHeroScreenRect(rect: TransitionRect | null): void {
@@ -101,16 +116,24 @@ export function stageTransitionSource(key: string): void {
 }
 
 export function setPendingTransition(rect: TransitionRect, startIndex: number): void {
+  endRehearsal();
   pending = { rect, startIndex, sourceKey: staged };
+  openingKey = staged ?? "";
   staged = null;
   active = true;
   returning = false;
+  settle();
 }
 
-export function consumePendingTransition(): PendingTransition | null {
-  const p = pending;
+/** What was clicked. Reading it doesn't clear it: React may start a page's
+ *  first render over, and the second try has to find it too. */
+export function getPendingTransition(): PendingTransition | null {
+  return pending;
+}
+
+/** The page is up and has it. */
+export function clearPendingTransition(): void {
   pending = null;
-  return p;
 }
 
 /** Fly the source plane (in-scene) to the given screen rect. The plane itself
@@ -124,32 +147,87 @@ export function beginHeroTween(
   onArrive: () => void,
   mode: "in" | "out" = "in"
 ): void {
-  heroTween = { key, target, durationMs, mode, done: false, onArrive };
+  heroTween = { key, target, durationMs, mode, handed: key === hiddenKey, done: false, onArrive };
+  openingKey = "";
+  settle();
 }
 
+/**
+ * A flight there and back that nobody sees, by a plane that's out of sight,
+ * once, while the gallery rests (scene.tsx). The first of a visit runs code the
+ * browser hasn't run yet, and it throws away the fast version it had made of
+ * what every plane does each frame: on a phone the first flight's frames took
+ * five times as long, and one was missed just as it set off. The second open
+ * missed none. So the first one happens here.
+ */
+const REHEARSAL_MS = 20;
+let rehearsing = false;
+export const isRehearsing = (): boolean => rehearsing;
+export function rehearseFlight(key: string, rect: TransitionRect): void {
+  rehearsing = true;
+  // The image a closed project leaves behind, asked about each way it can be.
+  mediaOverrides.set("", { item: {} as MediaItem, cycle: null });
+  for (const cycle of [0, 0, 1]) getMediaOverride("", cycle);
+  // In as a real one, but to a place far outside the window (rect), and it's at
+  // nothing until it sets off; back hidden.
+  beginHeroTween(key, rect, REHEARSAL_MS, () => {
+    hiddenKey = key;
+    beginHeroTween(key, rect, REHEARSAL_MS, endRehearsal, "out");
+  });
+  moveHeroTarget({ ...rect });
+}
+/** Over, or cut short: a real one starts, or the gallery moves. */
+export function endRehearsal(): void {
+  if (!rehearsing) return;
+  rehearsing = false;
+  heroTween = null;
+  hiddenKey = "";
+  cameraGoal = null;
+  heroScreenRect = null;
+  settle();
+}
+
+/** The page's place for the image has moved under a plane still flying in, or
+ *  pinned there until its file is in (the window resized, the phone turned). */
+export function moveHeroTarget(target: TransitionRect): void {
+  if (heroTween?.mode === "in") heroTween.target = target;
+}
+
+/** An image has just set off home, and the rest of the gallery isn't back yet:
+ *  nothing that can wait should share these frames, its fastest. */
+export const isHeroLeaving = (): boolean => heroTween !== null && heroTween.mode === "out" && !heroTween.done && !returning;
+
 export function getHeroTween(key: string): HeroTween | null {
-  return heroTween && heroTween.key === key ? heroTween : null;
+  return key === heroKey ? heroTween : null;
 }
 
 /** Hide the source plane once the overlay image is painted exactly over it. */
 export function hideTransitionSource(key: string | null): void {
-  hiddenKey = key;
+  hiddenKey = key ?? "";
 }
 
 export function isPlaneHidden(key: string): boolean {
-  return hiddenKey === key;
+  return key === hiddenKey;
+}
+
+/** Clicked, and its page isn't up yet (a frame or two): it keeps the strength it
+ *  has. The cursor's hold on it ends with the click, and a faint one dimmed. */
+export function isPlaneOpening(key: string): boolean {
+  return key === openingKey;
 }
 
 /** Every plane except the flying hero fades out while a transition is active,
  *  until the page lets the canvas come back on the way home. */
 export function isDimmedPlane(key: string): boolean {
-  return active && !returning && heroTween !== null && heroTween.key !== key;
+  const other = key !== heroKey;
+  return dimming ? other : false;
 }
 
 /** The rest of the canvas fades back in now, while the plane is still flying
  *  home; input stays frozen until it lands. */
 export function returnCanvas(): void {
   returning = true;
+  settle();
 }
 
 /** Whether the canvas is dimmed for a transition (the splash frame follows this). */
@@ -198,6 +276,7 @@ export function onCanvasPaused(listener: (paused: boolean) => void): () => void 
 export function holdTransition(): void {
   active = true;
   returning = false;
+  settle();
 }
 
 /** End the transition: un-hide, un-dim, un-freeze — the canvas comes back to life. */
@@ -205,11 +284,14 @@ export function releaseTransition(): void {
   staged = null;
   pending = null;
   heroTween = null;
-  hiddenKey = null;
+  hiddenKey = "";
+  openingKey = "";
+  rehearsing = false;
   cameraGoal = null;
   swapWaiter = null;
   heroScreenRect = null;
   active = false;
   returning = false;
+  settle();
   setCanvasPaused(false);
 }

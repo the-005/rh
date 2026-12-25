@@ -2,12 +2,16 @@ import { gsap } from "gsap";
 import { CustomEase } from "gsap/CustomEase";
 import { InertiaPlugin } from "gsap/InertiaPlugin";
 import * as React from "react";
+import { flushSync } from "react-dom";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 import {
   beginHeroTween,
-  consumePendingTransition,
+  clearPendingTransition,
+  getHeroScreenRect,
+  getPendingTransition,
   hideTransitionSource,
   holdTransition,
+  moveHeroTarget,
   releaseTransition,
   returnCanvas,
   setCanvasPaused,
@@ -107,6 +111,15 @@ const FUSE_PAUSE_MS = 260;
 /** Images that get taller than this share of the strip during the zoom are
  *  decoded before it (6–8 per project; the rest decode small, as shown). */
 const PREDECODE_ABOVE = 0.25;
+/** Opened from the gallery, the page starts with the clicked image alone and the
+ *  rest join it this many a frame, unseen, while the plane flies. All at once
+ *  they held up the flight's first frames: PR-01's 53 took a phone 25ms to put
+ *  in place, and starting 53 downloads together makes the browser miss the next
+ *  frame on any computer. */
+const JOIN_PER_FRAME = 4;
+/** They start this long after the page opens: the flight's first frames are its
+ *  fastest, and the busiest already. */
+const JOIN_AFTER_MS = 120;
 /** Longest side of the copy the page starts each image on (`midUrl`,
  *  scripts/prepare-work.ts). It was the 1000px canvas copy until 2 Nov. */
 const START_COPY_PX = 1500;
@@ -151,8 +164,10 @@ type Phase = "arrive" | "strip" | "leaving";
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }) {
-  // Capture once on mount — clears the module-level store
-  const transitionRef = React.useRef(consumePendingTransition());
+  // What was clicked, kept from the first render; cleared from the module-level
+  // store once the page is up.
+  const transitionRef = React.useRef(getPendingTransition());
+  React.useEffect(clearPendingTransition, []);
   // Opened from the canvas, a plane flies in; opened by its link, nothing does.
   const flew = Boolean(transitionRef.current?.sourceKey);
 
@@ -184,6 +199,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // Images that started as their canvas copy and have since been swapped for
   // the full-size file.
   const [upgraded, setUpgraded] = React.useState<ReadonlySet<number>>(() => new Set());
+  // How many of the images are on the page (JOIN_PER_FRAME). A direct link has
+  // no flight to keep clear, and waits for them all.
+  const [joined, setJoined] = React.useState(flew ? 1 : images.length);
   // The wave is under way, which the zoom counts from: from the canvas once the
   // plane has handed over to the page (which waits for the clicked image's
   // file: 0.7s late on a phone over 4G), on a direct link once the row's images
@@ -198,6 +216,14 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     timersRef.current.push(window.setTimeout(fn, ms));
   };
   const rafRef = React.useRef(0);
+  // Closing has begun, whichever way: it happens once. Escape pressed twice
+  // went home twice, a step in the browser's history that led nowhere, and
+  // pressed in the flight home it cut that short, so the image jumped.
+  const closingRef = React.useRef(false);
+  // Closing, with the plane still waiting for the picture it takes home.
+  const waitingRef = React.useRef(false);
+  // The page's image has taken over from the plane: from here a close fades.
+  const handedRef = React.useRef(false);
   // GSAP moves `pos` (a glide or a fling); `target` is where wheel and keys add to.
   const scrollRef = React.useRef({ pos: 0, target: 0, flinging: false });
   const dragRef = React.useRef<{ id: number; x: number; from: number; lastX: number; lastT: number; v: number } | null>(null);
@@ -284,6 +310,21 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // The image you clicked is 01, the strip's own order.
   const digits = Math.max(2, String(count).length);
   const counter = `${String(current + 1).padStart(digits, "0")} / ${String(count).padStart(digits, "0")}`;
+
+  React.useEffect(() => {
+    if (joined >= count) return;
+    let id = 0;
+    const next = () => {
+      id = requestAnimationFrame(() => {
+        if (!closingRef.current) setJoined((n) => Math.min(count, n + JOIN_PER_FRAME));
+      });
+    };
+    const timer = window.setTimeout(next, joined === 1 ? JOIN_AFTER_MS : 0);
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(id);
+    };
+  }, [joined, count]);
 
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const heroImgRef = React.useRef<HTMLImageElement>(null);
@@ -589,6 +630,32 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     applyScroll(Math.min(s.pos, maxScroll));
   }, [maxScroll, phase, vertical]);
 
+  // Images that rise into the row wait below it, hidden. In a column (a phone
+  // held upright) they wait in place and only fade in, top to bottom (the
+  // owner, 8 Nov: "get rid of the slide in effect"; they slid in from the left,
+  // the row's rise turned with it). The slots are shrunk into the row, so the
+  // rise is in their own units.
+  const holdBelow = (els: HTMLElement[]) => {
+    for (const el of els) {
+      el.style.opacity = "0";
+      if (!vertical) el.style.transform = `translateY(${RISE_PX / shrink}px)`;
+    }
+  };
+
+  // Each image as it joins the page: held for the wave, and those that get big
+  // in the zoom start decoding at full size (they have seconds for it). Only
+  // those: decoding every image at full size up front (about 1GB for PR-01's
+  // 53) crowded out the ones that matter; for the rest, see the zoom's below.
+  const readiedRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    const els = Array.from(rowRef.current?.querySelectorAll<HTMLImageElement>("img[data-pos]") ?? []);
+    const fresh = els.slice(readiedRef.current);
+    // The clicked image isn't held: the plane is on its way to it.
+    if (flew) holdBelow(readiedRef.current ? fresh : fresh.slice(1));
+    readiedRef.current = els.length;
+    for (const el of fresh) if (growsLarge[Number(el.dataset.pos)]) el.decode().catch(() => {});
+  }, [joined]);
+
   // Entry: the WebGL plane itself flies to the hero slot (measured below) while
   // the other slots stagger-fade in. The DOM hero image is revealed only after
   // the plane is pinned at rest exactly on the slot — an invisible handoff.
@@ -600,15 +667,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     if (!overlay) return;
 
     const closeBtn = overlay.querySelector<HTMLElement>(`.${styles.close}`);
-    // Images that rise into the row wait below it, hidden, with the × hidden
-    // too. In a column (a phone held upright) they wait in place and only
-    // fade in, top to bottom (the owner, 8 Nov: "get rid of the slide in
-    // effect"; they slid in from the left, the row's rise turned with it).
-    // The slots are shrunk into the row, so the rise is in their own units.
-    const holdBelow = (els: HTMLElement[]) => {
-      gsap.set(els, vertical ? { opacity: 0 } : { opacity: 0, y: RISE_PX / shrink });
-      if (closeBtn) gsap.set(closeBtn, { opacity: 0 });
-    };
+    // The × waits for the wave too, and can't be clicked before it shows.
+    if (closeBtn) {
+      closeBtn.style.opacity = "0";
+      closeBtn.style.pointerEvents = "none";
+    }
     // Each rises from below into its slot, in a wave left to right (in a
     // column it fades in, top to bottom), but never before its file has
     // arrived and decoded: one still loading rose in empty and popped in after
@@ -635,16 +698,21 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         if (img.complete && img.naturalWidth > 0) go();
         else img.decode().then(go, go);
       });
+      if (closeBtn) closeBtn.style.pointerEvents = "";
       if (closeBtn) gsap.to(closeBtn, { opacity: 1, duration: 0.4, ease: "css", delay: 0.3, clearProps: "opacity" });
     };
-    // Undo every inline style a run set, so a re-run starts clean
-    const restore = (els: HTMLElement[]) => {
+    const all = () => Array.from(overlay.querySelectorAll<HTMLImageElement>("img[data-pos]"));
+    // Undo every inline style a run set, so a re-run starts clean. By hand:
+    // GSAP's clearProps reads each image's computed style first, 6ms on a phone
+    // in the very frame the closing image lands, for images on their way out.
+    const restore = () => {
       stopped = true;
+      const els: HTMLElement[] = closeBtn ? [...all(), closeBtn] : all();
       gsap.killTweensOf(els);
-      gsap.set(els, { clearProps: "opacity,transform" });
-      if (closeBtn) {
-        gsap.killTweensOf(closeBtn);
-        gsap.set(closeBtn, { clearProps: "opacity" });
+      for (const el of els) {
+        el.style.opacity = "";
+        el.style.transform = "";
+        el.style.pointerEvents = "";
       }
     };
 
@@ -658,13 +726,16 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       overlay.style.background = "transparent";
       hero.style.opacity = "0";
 
-      // Only after the hero has landed do the supporting images rise in.
-      const satellites = Array.from(overlay.querySelectorAll<HTMLElement>("img[data-pos]")).filter((el) => el !== hero);
-      holdBelow(satellites);
+      // Only after the hero has landed do the supporting images rise in. They've
+      // all joined the page long before, unless frames stopped (another tab).
+      const riseRest = () => {
+        flushSync(() => setJoined(count));
+        riseIn(all().filter((el) => el !== hero));
+      };
 
       const reveal = () => {
         requestAnimationFrame(() => {
-          if (canceled) return;
+          if (canceled || closingRef.current) return;
           hero.style.transition = "none";
           hero.style.opacity = "";
           // Two frames of overlap before dropping the plane: the DOM image must
@@ -672,11 +743,12 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
           // perfectly in phase), or the handoff flashes white.
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
-              if (canceled) return;
+              if (canceled || closingRef.current) return;
+              handedRef.current = true;
               hideTransitionSource(sourceKey);
               overlay.style.background = "";
               hero.style.transition = "";
-              riseIn(satellites);
+              riseRest();
               setArriving(true);
               // The page covers the canvas from here until the exit.
               setCanvasPaused(true);
@@ -700,23 +772,26 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
       // If the plane never arrives (edge: it unmounted), force the end state.
       const failSafe = setTimeout(() => {
+        if (closingRef.current) return;
         hero.style.transition = "";
         hero.style.opacity = "";
+        handedRef.current = true;
         hideTransitionSource(sourceKey);
         overlay.style.background = "";
-        riseIn(satellites);
+        riseRest();
         setArriving(true);
         setCanvasPaused(true);
       }, FLIGHT_MS + 800);
 
       return () => {
         canceled = true;
+        handedRef.current = false;
         clearTimeout(failSafe);
         setCanvasPaused(false);
         overlay.style.background = "";
         hero.style.transition = "";
         hero.style.opacity = "";
-        restore(satellites);
+        restore();
       };
     }
 
@@ -725,7 +800,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     // row rises in, the first image leading, and the zoom follows as usual.
     // It used to fade in from transparent over the canvas, which showed black
     // before the canvas had drawn.
-    const imgs = Array.from(overlay.querySelectorAll<HTMLImageElement>("img[data-pos]"));
+    const imgs = all();
     let canceled = false;
     holdBelow(imgs);
     // The canvas never shows, so it doesn't run until the exit.
@@ -745,9 +820,18 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     return () => {
       canceled = true;
       setCanvasPaused(false);
-      restore(imgs);
+      restore();
     };
   }, []);
+
+  // The window resized, or the phone turned, while the plane flies in: its
+  // place in the row has moved, and it lands there.
+  React.useLayoutEffect(() => {
+    const hero = heroImgRef.current;
+    if (!flew || arriving || !hero) return;
+    const r = hero.getBoundingClientRect();
+    moveHeroTarget({ x: r.x, y: r.y, width: r.width, height: r.height });
+  }, [viewport]);
 
   // Part 2, once the arrival has settled: the whole row zooms into the strip,
   // the image you clicked ending at the left edge.
@@ -784,9 +868,13 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
           duration: ZOOM_MS / 1000,
           ease: "row",
           onUpdate: () => {
-            const scale = shrink + (1 - shrink) * z.e;
+            // As the window is now: it can change size, or the phone turn,
+            // after the wave began, and the zoom ran from the layout before.
+            const L = layoutRef.current;
+            const scale = L.shrink + (1 - L.shrink) * z.e;
             slots.forEach((el, k) => {
-              el.style.transform = `${along2d(rowStarts[k] + (starts[k] - rowStarts[k]) * z.e)} scale(${scale})`;
+              const at = L.rowStarts[k] + (L.starts[k] - L.rowStarts[k]) * z.e;
+              el.style.transform = `${L.vertical ? `translate(0, ${at}px)` : `translate(${at}px, 0)`} scale(${scale})`;
             });
           },
           onComplete: () => {
@@ -815,15 +903,39 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     };
   }, [arriving]);
 
-  // Decode the images that get big in the zoom, at full size, as soon as the
-  // page opens: the arrival leaves seconds for it. Only those: decoding every
-  // image at full size up front (about 1GB for PR-01's 53) crowded out the ones
-  // that matter; the rest decode small, as they're shown.
+  // The rest decode at about the size they're drawn, so in the arrival row they
+  // decode as thumbnails, and as the zoom made them bigger each was decoded
+  // again, at every doubling: 64 decodes in PR-01's 0.6s zoom (24 Dec), and
+  // the frames waited for them. So while the wave runs each is also drawn once
+  // at the biggest the zoom shows it, in one pixel behind the clicked image,
+  // and that decode then serves every smaller size. Not at full size, which
+  // would hold about 10MB for each.
   React.useEffect(() => {
-    for (const el of overlayRef.current?.querySelectorAll<HTMLImageElement>("img[data-pos]") ?? []) {
-      if (growsLarge[Number(el.dataset.pos)]) el.decode().catch(() => {});
+    const row = rowRef.current;
+    // Until the zoom is done; then it's 47 images in the way of every redraw.
+    if (!arriving || settled || !row) return;
+    const box = document.createElement("div");
+    box.className = styles.warm;
+    const middle = MARGIN + (along[0] * rowSize) / 2;
+    if (vertical) box.style.top = `${middle}px`;
+    else box.style.left = `${middle}px`;
+    for (const [k, img] of images.entries()) {
+      if (growsLarge[k]) continue;
+      const el = document.createElement("img");
+      el.alt = "";
+      el.decoding = "async";
+      el.style[vertical ? "width" : "height"] = `${peaks[k] * stripSize}px`;
+      el.src = `/${startsFull[k] ? img.url : img.midUrl}`;
+      box.append(el);
     }
-  }, []);
+    // On a direct link the image in front is still fading in.
+    const timer = window.setTimeout(() => row.before(box), flew ? 0 : RISE_MS);
+    return () => {
+      clearTimeout(timer);
+      box.remove();
+    };
+    // The window resized or the phone turned: behind the image's new place.
+  }, [arriving, settled, viewport]);
 
   // After the zoom, the images that started as their 1500px copy, and that the
   // strip shows bigger than it, are upgraded to full size in strip order, a
@@ -853,6 +965,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   React.useEffect(() => releaseTransition, []);
 
   const fadeClose = () => {
+    closingRef.current = true;
+    waitingRef.current = false;
     videos.hideAll();
     releaseTransition();
     const overlay = overlayRef.current;
@@ -870,6 +984,39 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     if (currentCanvasUrl) new Image().src = `/${currentCanvasUrl}`;
   }, [currentCanvasUrl]);
 
+  // Home. The gallery has its input back from this frame; the page, which shows
+  // nothing any more, is taken down right after it, not in it.
+  const landed = () => {
+    releaseTransition();
+    after(0, onClose);
+  };
+
+  // Closed before the plane has handed over to the page: it turns back and
+  // flies home from where it is. It used to be let go on the spot, and jumped
+  // from mid-flight to its place in the gallery in one frame.
+  const turnBack = (sourceKey: string) => {
+    const from = getHeroScreenRect();
+    if (!from) {
+      fadeClose();
+      return;
+    }
+    closingRef.current = true;
+    // The page's copy may just have come up over the plane.
+    if (heroImgRef.current) heroImgRef.current.style.opacity = "0";
+    beginHeroTween(sourceKey, from, FLIGHT_MS, landed, "out");
+    after(CANVAS_RETURN_MS, returnCanvas);
+    after(FLIGHT_MS + 400, landed);
+  };
+
+  // × or Escape while a move runs. The × shows from the wave on, but did
+  // nothing until the zoom had finished.
+  const bailOut = () => {
+    if (closingRef.current) return;
+    const sourceKey = transitionRef.current?.sourceKey;
+    if (sourceKey && !handedRef.current) turnBack(sourceKey);
+    else fadeClose();
+  };
+
   /**
    * Exit, from whichever image you're on. The plane you opened the project from
    * takes that image: once it's drawing it, the plane re-pins over the image and
@@ -879,7 +1026,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
    * canvas keeps the new image there.
    */
   const runExit = () => {
-    if (busy) return;
+    if (busy) {
+      bailOut();
+      return;
+    }
+    if (closingRef.current) return;
     const t = transitionRef.current;
     const overlay = overlayRef.current;
     const k0 = current;
@@ -890,6 +1041,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       return;
     }
     const sourceKey = t.sourceKey;
+    closingRef.current = true;
     videos.hideAll();
     setCanvasPaused(false);
     // Stop the strip wherever it is.
@@ -899,17 +1051,16 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     setBusy(true);
     setPhase("leaving");
 
-    // The rest of the strip is gone at once.
-    for (const el of overlay.querySelectorAll<HTMLElement>("img[data-pos]")) {
-      if (el === hero) continue;
-      el.style.transition = "none";
-      el.style.opacity = "0";
-    }
+    // The rest of the strip is gone at once, and really gone: made transparent,
+    // PR-01's 52 stayed in every frame of the flight home.
+    const strip = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
+    strip.forEach((el, k) => {
+      if (k !== k0) el.style.display = "none";
+    });
 
-    let flown = false;
     const flyHome = () => {
-      if (flown) return;
-      flown = true;
+      if (!waitingRef.current) return;
+      waitingRef.current = false;
       const r = hero.getBoundingClientRect();
       // Setting the tween before un-hiding means the plane never draws a frame
       // at its old pin.
@@ -917,10 +1068,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         sourceKey,
         { x: r.x, y: r.y, width: r.width, height: r.height },
         FLIGHT_MS,
-        () => {
-          releaseTransition();
-          onClose();
-        },
+        landed,
         "out"
       );
       hideTransitionSource(null);
@@ -928,15 +1076,13 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       overlay.style.background = "transparent";
       after(CANVAS_RETURN_MS, returnCanvas);
       // If the plane never reports arrival, leave anyway.
-      after(FLIGHT_MS + 400, () => {
-        releaseTransition();
-        onClose();
-      });
+      after(FLIGHT_MS + 400, landed);
     };
+    waitingRef.current = true;
     swapTransitionSource(sourceKey, item, flyHome);
     // A texture that never arrives shouldn't strand the page.
     after(SWAP_TIMEOUT_MS, () => {
-      if (!flown) fadeClose();
+      if (waitingRef.current) fadeClose();
     });
   };
 
@@ -949,7 +1095,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       }
       // Escape is a bail-out, so it stays live even mid-move — the choreographed
       // exit needs a settled strip to work from, so interrupt with a plain fade.
-      if (e.key === "Escape") (busy ? fadeClose : runExit)();
+      // Pressed again while the plane waits for its picture (up to
+      // SWAP_TIMEOUT_MS on a slow connection), it fades the page after all.
+      if (e.key === "Escape") (waitingRef.current ? fadeClose : runExit)();
       if (phase !== "strip" || busy) return;
       const step = mainLen * KEY_STEP_FRAC;
       const forward = e.key === "ArrowRight" || (vertical && e.key === "ArrowDown");
@@ -1091,7 +1239,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       {videos.controls}
 
       <div className={styles.row} ref={rowRef}>
-        {images.map((img, k) => (
+        {images.slice(0, joined).map((img, k) => (
           <div
             key={img.url}
             data-slot={k}

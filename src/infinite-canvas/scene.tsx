@@ -3,15 +3,20 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as React from "react";
 import * as THREE from "three";
 import {
+  endRehearsal,
   getCameraGoal,
   getHeroTween,
   getMediaOverride,
   isCanvasFrozen,
   setCameraGoal,
   isDimmedPlane,
+  isHeroLeaving,
   isPlaneHidden,
+  isPlaneOpening,
+  isRehearsing,
   isCanvasDimmed,
   onCanvasPaused,
+  rehearseFlight,
   setHeroScreenRect,
   stageTransitionSource,
   takeSwapWaiter,
@@ -105,6 +110,24 @@ const WHEEL_DIRECT = new URLSearchParams(window.location.search).get("wheel") ==
 /** Camera distance at which the flying hero plane parks — inside the fog-free
  *  zone and close enough that nothing meaningfully overlaps it. */
 const HERO_DEPTH = 120;
+/** A flight's first frames, drawn with the image still where it is: the page
+ *  has just come up (or the gallery woken) and they run long, on a phone twice
+ *  a frame's time. Its clock starts after them, as the zoom's does on its
+ *  first drawn frame, or it set off with a leap of two or three steps. */
+const FLIGHT_STILL_FRAMES = 2;
+/** The first flight is rehearsed out of sight (rehearseFlight) once the gallery
+ *  has rested this long; given up after so many frames, and tried again. */
+const REHEARSE_AFTER_MS = 800;
+const REHEARSE_FRAMES = 60;
+const REHEARSE_TRIES = 5;
+/** The way back from a project (the owner's pick of three, 25 Dec): the image's
+ *  spot moves to the depths where images are at full strength and a middling
+ *  size, so it always shrinks and always lands clearly. Back to its own depth,
+ *  one near the camera grew on the way and one far off landed faint. */
+const LAND_NEAR = 140;
+const LAND_FAR = 230;
+/** How far along the flight (and the camera with it) is at p of its time. */
+const flightEase = (p: number) => (p >= 1 ? 1 : 1 - 2 ** (-10 * p));
 
 /** Live positions/depths of mounted planes, for rest-time depth de-confliction. */
 type PlaneRegistry = Map<string, { x: number; y: number; z: number; o: number }>;
@@ -493,6 +516,8 @@ function MediaPlane({
 
   const heroRunRef = React.useRef<{
     start: number;
+    /** Frames still to draw before it sets off (FLIGHT_STILL_FRAMES). */
+    still: number;
     mode: "in" | "out";
     aspect: number;
     from: { x: number; y: number; z: number; h: number; o: number };
@@ -544,7 +569,7 @@ function MediaPlane({
     const mesh = meshRef.current;
     const state = localState.current;
 
-    const heroTw = getHeroTween(regKey);
+    let heroTw = getHeroTween(regKey);
     // Its depth moves with the scroll whether or not its picture has arrived
     // (23 Dec). It used to wait for the picture first: coming round to the
     // camera with one that hadn't loaded, an image stopped there, unseen, and
@@ -600,6 +625,10 @@ function MediaPlane({
     // the override's, loaded and bound.
     if (wanted && media === wanted && state.readyFor === wanted && texture && material.map === texture) {
       takeSwapWaiter(regKey, wanted)?.();
+      // The page has just sent it home, from here: read again, or this frame
+      // still draws it pinned where it flew in to, a thumbnail for one frame
+      // between the full-height image and the flight.
+      heroTw = getHeroTween(regKey);
     }
 
     // Hero flight: this plane was clicked and the project page asked it to fly
@@ -609,20 +638,35 @@ function MediaPlane({
     if (heroTw) {
       const now = performance.now();
       let run = heroRunRef.current;
-      if (!run || run.mode !== heroTw.mode) {
+      const r = heroTw.target;
+      // The page's rect for this image, in world units at the parked depth.
+      const slotNow = () => {
         const cam = _state.camera as THREE.PerspectiveCamera;
         const { width: vw, height: vh } = _state.size;
-        const zOff = depthNow();
         const worldPerPx = (2 * HERO_DEPTH * Math.tan((cam.fov * Math.PI) / 360)) / vh;
-        const r = heroTw.target;
-        // The page's rect for this image, in world units at the parked depth.
-        const slot = {
+        return {
           x: cam.position.x + (r.x + r.width / 2 - vw / 2) * worldPerPx,
           y: cam.position.y - (r.y + r.height / 2 - vh / 2) * worldPerPx,
           z: INITIAL_CAMERA_Z - HERO_DEPTH,
           h: r.height * worldPerPx,
           o: 1,
         };
+      };
+      if (!run || run.mode !== heroTw.mode) {
+        // As the click on it does.
+        if (isRehearsing()) getMeshScreenRect(mesh, _state.camera);
+        let zOff = depthNow();
+        const homeward = heroTw.mode === "out" && !isRehearsing();
+        if (homeward) {
+          const at = clamp(zOff, LAND_NEAR, LAND_FAR);
+          state.absoluteZOffset += at - zOff;
+          // The composer's keeps its depth there, and moves on from it.
+          if (placed) placed.depth = at;
+          zOff = at;
+        }
+        const slot = slotNow();
+        // Turned back before it landed (Escape mid-flight): from as strong as it is.
+        if (heroTw.mode === "out" && mesh.visible && !heroTw.handed) slot.o = state.opacity;
         // The canvas slot this plane belongs to. cycleX/cycleY and the depth
         // offset stop updating the moment this branch takes over, so they still
         // hold the position the plane had when it was clicked — that is home.
@@ -631,13 +675,11 @@ function MediaPlane({
           y: state.cycleY,
           z: INITIAL_CAMERA_Z - zOff,
           h: run?.from.h ?? mesh.scale.y,
-          o: run?.from.o ?? material.opacity,
+          o: homeward ? 1 : (run?.from.o ?? material.opacity),
         };
-        // Flying home: bring the canvas with it, so the plane lands centred
-        // rather than back at whatever corner you happened to leave it in.
-        if (heroTw.mode === "out") setCameraGoal(home.x, home.y, heroTw.durationMs);
         run = heroRunRef.current = {
           start: now,
+          still: FLIGHT_STILL_FRAMES,
           mode: heroTw.mode,
           // On the way out the image may not be the one that flew in, so take
           // the aspect from the page's rect. On the way in, from the mesh.
@@ -650,19 +692,31 @@ function MediaPlane({
         };
       }
 
+      if (run.still >= 0) {
+        run.start = now;
+        // Flying home: bring the canvas with it, so the plane lands centred
+        // rather than back at whatever corner you happened to leave it in.
+        if (run.still === 0 && run.mode === "out") setCameraGoal(run.to.x, run.to.y, heroTw.durationMs);
+        run.still--;
+      }
+
+      // The window can change size, or the phone turn, on the way in, and the
+      // page's place for it moves with it (moveHeroTarget).
+      if (run.mode === "in") run.to = slotNow();
+
       // Flying to or from the project page: the still, which the page shows.
       if (texture && material.map !== texture) material.map = texture;
       const p = Math.min(1, (now - run.start) / heroTw.durationMs);
-      const e = p === 1 ? 1 : 1 - Math.pow(2, -10 * p);
+      const e = flightEase(p);
       const group = groupRef.current;
       if (group) {
         group.position.set(lerp(run.from.x, run.to.x, e), lerp(run.from.y, run.to.y, e), lerp(run.from.z, run.to.z, e));
       }
       const h = lerp(run.from.h, run.to.h, e);
       mesh.scale.set(h * run.aspect, h, 1);
-      // On the way home, publish where the plane is on screen so the page's
-      // strip can shrink with it as one piece.
-      if (run.mode === "out" && group) {
+      // Publish where the plane is on screen: the page sends it back from there
+      // when it's closed before the plane has landed.
+      if (group) {
         const cam = _state.camera as THREE.PerspectiveCamera;
         const { width: vw, height: vh } = _state.size;
         SCREEN_PROBE.copy(group.position).project(cam);
@@ -676,7 +730,7 @@ function MediaPlane({
       mesh.renderOrder = 1000;
 
       const hidden = isPlaneHidden(regKey);
-      state.opacity = hidden ? 0 : run.mode === "out" ? lerp(1, run.to.o, e) : lerp(run.from.o, 1, Math.min(1, p * 2.5));
+      state.opacity = hidden || isRehearsing() ? 0 : run.mode === "out" ? lerp(run.from.o, run.to.o, e) : lerp(run.from.o, 1, Math.min(1, p * 2.5));
       material.opacity = state.opacity;
       mesh.visible = !hidden;
       if (labelRef.current) labelRef.current.visible = false;
@@ -755,7 +809,9 @@ function MediaPlane({
         : hovered
           ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (AS_BEFORE ? 1 : nearFade)
           : naturalTarget;
-    if (AS_BEFORE) {
+    if (isPlaneOpening(regKey)) {
+      // As it is, until it flies.
+    } else if (AS_BEFORE) {
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
     } else {
       const fromCamera = target > state.opacity && absDepth < (placed ? 1.6 * placed.whole : 2 * ARRIVE_FULL) && !hovered;
@@ -883,7 +939,9 @@ function MediaPlane({
         onClick={(e) => {
           const mesh = meshRef.current;
           const mat = materialRef.current;
-          if (!mesh || !onMediaClick || !galleryShown()) return;
+          // One image at a time: a double click, or a second image clicked in
+          // the moment before the page is up, opened that one as well.
+          if (!mesh || !onMediaClick || !galleryShown() || isCanvasFrozen()) return;
 
           // A press that moved is a pan that happened to end where it began, not
           // a click; on a touch screen the browser tells the two apart itself
@@ -1407,6 +1465,8 @@ function SceneController({
   /** When the images were last spaced out, until when to go on, where the camera was and how far it has moved since;
    *  and the most the window has shown since the gallery last moved (spacing.ts). */
   const spacingRef = React.useRef({ at: 0, until: 0, panX: 0, panY: 0, moved: 0, seesX: 0, seesY: 0 });
+  /** The first flight's rehearsal: tries left, since when the gallery rests, frames left of the one going on. */
+  const rehearsalRef = React.useRef({ tries: REHEARSE_TRIES, at: 0, frames: 0 });
   /** The haze: where the fog began as the page opened, how far it has shifted since, and to where. */
   const hazeRef = React.useRef({ near: 0, far: 0, now: 0, to: 0 });
 
@@ -1679,11 +1739,17 @@ function SceneController({
     const frozen = isCanvasFrozen();
     // Which video previews play, from what the planes asked for last frame.
     decidePreviews(now);
-    // Images that have arrived go to the GPU a few per frame (texture-manager.ts).
-    uploadTextures(
-      gl,
-      frozen || s.touchSteering || !!s.glide || Math.abs(s.velocity.x) + Math.abs(s.velocity.y) + Math.abs(s.velocity.z) > 0.02
-    );
+    // Images that have arrived go to the GPU a few per frame (texture-manager.ts),
+    // but not as one sets off home, until the rest of the gallery comes back:
+    // those that came in behind the project all went up then, a dropped frame
+    // each on a phone in the flight's fastest part. (Not for the whole flight:
+    // the gallery came back with gaps. Nor on the way in: they piled up, and an
+    // image closed on had to wait for them, up to 0.7s, before it set off.)
+    if (!isHeroLeaving())
+      uploadTextures(
+        gl,
+        frozen || s.touchSteering || !!s.glide || Math.abs(s.velocity.x) + Math.abs(s.velocity.y) + Math.abs(s.velocity.z) > 0.02
+      );
 
     // The cursor says what a click does: the pointing hand over an image you
     // could open, the grab hand (pan) anywhere else, grabbing while dragging.
@@ -1727,7 +1793,7 @@ function SceneController({
           goal.from = { x: s.basePos.x, y: s.basePos.y, driftX: s.drift.x, driftY: s.drift.y };
         }
         const gp = Math.min(1, (now - goal.start) / goal.durationMs);
-        const ge = gp === 1 ? 1 : 1 - 2 ** (-10 * gp);
+        const ge = flightEase(gp);
         // Land already tilted: the parallax arrives at what the cursor asks for
         // (on exit it's usually up on the ×, the biggest tilt there is), and the
         // base makes up the difference so the camera still ends on the spot.
@@ -1932,6 +1998,26 @@ function SceneController({
     // Narrowed while the gallery rests: what the window showed stays put, for when it's widened again.
     spacing.seesX = moving ? halfX : Math.max(spacing.seesX, halfX);
     spacing.seesY = moving ? halfY : Math.max(spacing.seesY, halfY);
+    const rehearsal = rehearsalRef.current;
+    // The last one too: by then there are no tries left.
+    if ((rehearsal.tries || isRehearsing()) && !frozen) {
+      if (moving || !rehearsal.at || (isRehearsing() && --rehearsal.frames <= 0)) {
+        endRehearsal();
+        rehearsal.at = now;
+        rehearsal.frames = 0;
+      } else if (!isRehearsing() && rehearsal.frames) rehearsal.tries = 0;
+      else if (!isRehearsing() && now - rehearsal.at > REHEARSE_AFTER_MS) {
+        // One nobody can see; another each time, as its picture may not be in.
+        const unseen = [...planeRegistryRef.current].filter(([, plane]) => plane.o === 0).map(([key]) => key);
+        const key = unseen[(rehearsal.tries * 7) % Math.max(1, unseen.length)];
+        rehearsal.tries--;
+        rehearsal.at = now;
+        if (key) {
+          rehearsal.frames = REHEARSE_FRAMES;
+          rehearseFlight(key, { x: -20 * frame.size.width, y: 0, width: 100, height: 100 });
+        }
+      }
+    }
     const haze = hazeRef.current;
     if (!AS_BEFORE && !composer && !frozen && now < spacing.until && now - spacing.at >= SPACE_EVERY_MS) {
       const cam = cameraGridRef.current;
