@@ -187,7 +187,7 @@ const TOUCHING = 0.004;
 /** A scene or a family is placed when what's composed comes this close to it. */
 const GATHERS = 320;
 /** At most three come into sight in this long; the next one waits its turn. */
-const TURN_MS = 280;
+const TURN_MS = 300;
 /** Slower than this through depth (units a millisecond) it as good as rests: a brisk scroll is 0.3. */
 const SLOW = 0.11;
 /** With nothing in the middle for this long, one comes up there, over this long. */
