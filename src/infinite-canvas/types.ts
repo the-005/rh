@@ -14,6 +14,8 @@ export type MediaItem = {
   type?: "video";
   video?: string;
   preview?: string;
+  /** The preview at the small copy's size, for where that one shows. */
+  previewSmall?: string;
   /** The parts of the video its preview shows, in order, in seconds. */
   pieces?: { s: number; e: number }[];
 };

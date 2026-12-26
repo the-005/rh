@@ -144,3 +144,7 @@ export const CANVAS_COPIES: ReadonlyMap<string, string> = new Map(ALL_MEDIA.map(
 export const PREVIEWS: ReadonlyMap<string, string> = new Map(
   ALL_MEDIA.filter((item) => item.preview).map((item) => [item.url, item.preview as string])
 );
+/** The same at the small copy's size (previewSmall). */
+export const SMALL_PREVIEWS: ReadonlyMap<string, string> = new Map(
+  ALL_MEDIA.filter((item) => item.previewSmall).map((item) => [item.url, item.previewSmall as string])
+);

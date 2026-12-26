@@ -309,6 +309,8 @@ function MediaPlane({
   // first, and came up late and pale.)
   const sharpRef = React.useRef<THREE.Texture | null>(null);
   const sharper = TAKES_LARGE && !override && placed.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
+  // A video's loop, at the size of the copy it stands in for.
+  const loopUrl = sharper ? media.preview : (media.previewSmall ?? media.preview);
   React.useEffect(() => {
     if (!sharper) return;
     const large = largeOf(sharper);
@@ -424,9 +426,9 @@ function MediaPlane({
           placed.home = composer.scroll;
           // The video's loop gets ready to go on from there as it lands.
           const home = getHomePicture(regKey);
-          if (home?.item.preview) {
+          if (home && loopUrl) {
             const moving = home.picture instanceof HTMLVideoElement && !home.picture.paused;
-            readyPreview(home.item.preview, loopTime(home.item, home.at() + (moving ? heroTw.durationMs / 1000 : 0)));
+            readyPreview(loopUrl, loopTime(home.item, home.at() + (moving ? heroTw.durationMs / 1000 : 0)));
           }
           if (COME) {
             placed.come = 1;
@@ -479,7 +481,7 @@ function MediaPlane({
       if (home) home.texture ??= pictureTexture(home.picture);
       const lent = getLentPicture();
       const own = lent?.key === regKey && lent.item === media && !isPlaneHidden(regKey);
-      const map = home?.texture ?? (own && media.preview ? (previewTexture(media.preview, true) ?? material.map) : texture);
+      const map = home?.texture ?? (own && loopUrl ? (previewTexture(loopUrl, true) ?? material.map) : texture);
       if (map && material.map !== map) material.map = map;
       const p = Math.min(1, (now - run.start) / heroTw.durationMs);
       const e = flightEase(p);
@@ -601,7 +603,7 @@ function MediaPlane({
     // A video with a preview plays it (previews.ts): the nearest, most visible
     // few do; a closed project's image (an override) keeps the still, which the
     // swap home waits for.
-    if (media.preview && texture) {
+    if (loopUrl && texture) {
       // Only on screen: a plane off it (but still in the scene) doesn't play.
       const at = mesh.matrixWorld.elements;
       SCREEN_PROBE.set(at[12], at[13], at[14]).project(_state.camera);
@@ -611,17 +613,17 @@ function MediaPlane({
       if (allowed) {
         const cam = _state.camera.position;
         const distance = Math.max(1, Math.hypot(at[12] - cam.x, at[13] - cam.y, at[14] - cam.z));
-        wantPreview(media.preview, (state.opacity * displayScale.y) / distance);
+        wantPreview(loopUrl, (state.opacity * displayScale.y) / distance);
       }
-      let shown = (allowed && previewTexture(media.preview)) || texture;
+      let shown = (allowed && previewTexture(loopUrl)) || texture;
       if (VIDEO_WAY) {
         // Standing still (the index opens, or four others play) it keeps the
         // frame it's on. A film that has just come home keeps its own picture
         // until the loop plays from there.
-        if (may && !allowed) keepPreview(media.preview);
+        if (may && !allowed) keepPreview(loopUrl);
         const home = getHomePicture(regKey);
-        if (home) giveBackPreview(media.preview);
-        const loop = may ? previewTexture(media.preview, !home) : null;
+        if (home) giveBackPreview(loopUrl);
+        const loop = may ? previewTexture(loopUrl, !home) : null;
         shown = loop ?? (isVisible ? home?.texture : null) ?? texture;
         if (home && shown !== home.texture) dropHomePicture(regKey);
       }
@@ -718,7 +720,7 @@ function MediaPlane({
           stageTransitionSource(regKey);
           // The video that's clicked goes as it is (?video=a, b): its loop is
           // the page's until the film shows.
-          const { preview } = media;
+          const preview = loopUrl;
           const showing = (mesh.material as THREE.MeshBasicMaterial).map;
           const home = getHomePicture(regKey);
           const video = VIDEO_WAY && preview && showing === previewTexture(preview, true) ? lendPreview(preview) : null;

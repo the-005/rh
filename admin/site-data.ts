@@ -29,6 +29,7 @@ export type SiteMedia = {
   type?: "video";
   video?: string;
   preview?: string;
+  previewSmall?: string;
   pieces?: Piece[];
 };
 
@@ -137,6 +138,7 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
           ...(preview?.state === "done" && preview.video
             ? {
                 preview: `${media(preview.video)}?v=${encodeURIComponent(preview.at)}`,
+                ...(preview.small ? { previewSmall: `${media(preview.small)}?v=${encodeURIComponent(preview.at)}` } : {}),
                 // Which parts of the film are in it, as it was made (new cuts
                 // may be saved and still waiting).
                 ...(preview.pieces ? { pieces: preview.pieces } : {}),

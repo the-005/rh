@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry } from "~/src/projects";
+import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry, SMALL_PREVIEWS } from "~/src/projects";
 import { fetchAhead, getReady, stopFetching, timeArrival, whenHere } from "./pictures";
 import styles from "./style.module.css";
 
@@ -1185,7 +1185,7 @@ function StripImage({ url, first }: { url: string; first: boolean }) {
   const r = ASPECTS.get(url) ?? 0.8;
   const small = `/${CANVAS_COPIES.get(url) ?? url}`;
   const style = { "--r": r } as React.CSSProperties;
-  const preview = PREVIEWS.get(url);
+  const preview = SMALL_PREVIEWS.get(url) ?? PREVIEWS.get(url);
   if (preview) return <StripVideo src={`/${preview}`} poster={small} style={style} />;
   // A copy's width in pixels: its long side, or less for an upright image.
   const across = (long: number) => Math.round(r >= 1 ? long : long * r);

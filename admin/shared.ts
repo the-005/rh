@@ -13,7 +13,8 @@
  *   projects/<id>/web/mid/<item>.jpg      1500px copy   } site uses today
  *   projects/<id>/web/canvas/<item>.jpg   1000px copy   } (see CLAUDE.md, Media)
  *   projects/<id>/web/video/<item>.mp4    a video, compressed with HandBrake
- *   projects/<id>/web/preview/<item>.mp4  its looping preview, made from the pieces
+ *   projects/<id>/web/preview/<item>.mp4  its looping preview, made from the pieces,
+ *                                         and a small one, <item>__small.mp4
  *   projects/<id>/previews/<item>.json    the Preview Cutter's cuts and pieces
  *   projects/index.json                   the projects, in order
  *   options.json                          the kinds of work and roles to pick from
@@ -54,6 +55,10 @@ export const VIDEO_SHORT_SIDE = 1440;
 // and the index, their 1500px copy (26 Dec; it was as large as the film): up to
 // 27 MB for 4.5 seconds, for a picture never shown bigger than that copy.
 export const LOOP_SIDE = 1500;
+// And once more at the size of the 1000px copy, for where the site shows that
+// one: the gallery, but for its large images, and a phone's index. On a phone,
+// 40 s of the gallery took over 30 MB of loops.
+export const LOOP_SMALL_SIDE = 1000;
 
 // The splash as the site plays it: at 2K like the other videos (the owner,
 // 7 Nov: VIDEO_LONG_SIDE × VIDEO_SHORT_SIDE, turned for portrait, never
@@ -131,6 +136,8 @@ export type ItemStatus = {
   video?: string;
   // A preview made automatically from the suggested pieces, not by hand.
   auto?: boolean;
+  // A preview's small copy (LOOP_SMALL_SIDE).
+  small?: string;
   // A preview: the parts of the film it shows, in order (site.json has them).
   pieces?: Piece[];
   // A preview made by hand: the video's stills were made again with it.
@@ -216,6 +223,7 @@ export const keys = {
   web: (id: string, size: keyof Copies, item: string) => `projects/${id}/web/${size}/${item}.jpg`,
   video: (id: string, item: string) => `projects/${id}/web/video/${item}.mp4`,
   preview: (id: string, item: string) => `projects/${id}/web/preview/${item}.mp4`,
+  previewSmall: (id: string, item: string) => `projects/${id}/web/preview/${item}__small.mp4`,
   plan: (id: string, item: string) => `projects/${id}/previews/${item}.json`,
   processPreview: (id: string, item: string) => `queue/process/${id}__${item}__preview.json`,
   process: (id: string, item: string) => `queue/process/${id}__${item}.json`,

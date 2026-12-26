@@ -253,7 +253,7 @@ async function saveProject(request: Request, env: Env, ctx: ExecutionContext, id
     ...(status[item.id]?.video ? [status[item.id]?.video as string] : []),
     keys.process(id, item.id),
     keys.cutter(id, item.id),
-    ...(item.type === "video" ? [keys.preview(id, item.id), keys.plan(id, item.id), keys.processPreview(id, item.id)] : []),
+    ...(item.type === "video" ? [keys.preview(id, item.id), keys.previewSmall(id, item.id), keys.plan(id, item.id), keys.processPreview(id, item.id)] : []),
   ]);
   if (deletions.length) await env.MEDIA.delete(deletions);
 

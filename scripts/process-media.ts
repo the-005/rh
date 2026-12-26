@@ -46,6 +46,7 @@ import {
   isVideo,
   keys,
   LOOP_SIDE,
+  LOOP_SMALL_SIDE,
   type Piece,
   PREVIEW_MAX,
   type QueueEntry,
@@ -156,10 +157,10 @@ async function shownSize(file: string) {
 
 // HandBrake with the owner's settings, capped at 2K and turned to suit the
 // video (see the top of this file).
-async function compress(src: string, out: string, loop = false) {
+async function compress(src: string, out: string, loop?: number) {
   const source = await shownSize(src);
   const portrait = source.height > source.width;
-  const [long, short] = loop ? [LOOP_SIDE, LOOP_SIDE] : [VIDEO_LONG_SIDE, VIDEO_SHORT_SIDE];
+  const [long, short] = loop ? [loop, loop] : [VIDEO_LONG_SIDE, VIDEO_SHORT_SIDE];
   const [maxWidth, maxHeight] = portrait ? [short, long] : [long, short];
   await run(HANDBRAKE, [
     "--preset",
@@ -277,8 +278,8 @@ async function clearFrame(video: string, pieces: Piece[]) {
 // Cutter cut from the compressed video (the owner, 5 Nov; it was the original
 // until then) and joined without loss (frame-exact, so a lossless
 // intermediate rather than a stream copy, which can only cut on keyframes),
-// then one HandBrake encode with the same settings as the video, but no larger
-// than LOOP_SIDE.
+// then a HandBrake encode with the same settings as the video, but no larger
+// than LOOP_SIDE, and a small one (LOOP_SMALL_SIDE).
 // No sound: previews loop silently.
 async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir: string, auto: boolean) {
   const joined = path.join(dir, "joined.mkv");
@@ -305,12 +306,16 @@ async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir:
     "ultrafast",
     joined,
   ]);
-  const { width, height } = await compress(joined, out, true);
+  const { width, height } = await compress(joined, out, LOOP_SIDE);
+  const outSmall = path.join(dir, "preview-small.mp4");
+  await compress(joined, outSmall, LOOP_SMALL_SIDE);
   const seconds = pieces.reduce((t, p) => t + p.e - p.s, 0);
   console.log(
-    `  ${auto ? "automatic " : ""}preview ${seconds.toFixed(1)}s from ${pieces.length} pieces, ${width}×${height} ${mb(fs.statSync(out).size)} in ${Math.round((Date.now() - started) / 1000)}s`
+    `  ${auto ? "automatic " : ""}preview ${seconds.toFixed(1)}s from ${pieces.length} pieces, ${width}×${height} ${mb(fs.statSync(out).size)}, small ${mb(fs.statSync(outSmall).size)}, in ${Math.round((Date.now() - started) / 1000)}s`
   );
   const key = keys.preview(entry.project, entry.item);
+  const small = keys.previewSmall(entry.project, entry.item);
+  await uploadVideo(outSmall, small);
   await uploadVideo(out, key);
   // With which parts of the film it shows, so the site can go from one to the
   // other at the same moment: from the first frame in each to the end of the
@@ -319,7 +324,7 @@ async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir:
   if (!auto) await stillCopies(entry, src, pieces, dir);
   await report(
     { ...entry, type: "preview" },
-    { state: "done", video: key, width, height, pieces: await framesIn(src, pieces), ...(auto ? { auto: true } : { still: true }) }
+    { state: "done", video: key, small, width, height, pieces: await framesIn(src, pieces), ...(auto ? { auto: true } : { still: true }) }
   );
 }
 
