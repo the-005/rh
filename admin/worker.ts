@@ -510,7 +510,7 @@ async function previews(request: Request, env: Env, ctx: ExecutionContext, id: s
   const item = project?.items.find((i) => i.id === itemId && i.type === "video");
   if (!project || !item) return fail("No such video.", 404);
   const body = (await request.json()) as { cuts?: unknown; blanks?: unknown; pieces?: unknown };
-  const plan = (await readJson<PreviewPlan>(env, planKey)) ?? {};
+  const plan: PreviewPlan = {};
   if (Array.isArray(body.cuts)) plan.cuts = body.cuts.map(Number).filter(Number.isFinite).slice(0, 5000);
   if (Array.isArray(body.blanks))
     plan.blanks = body.blanks
@@ -523,15 +523,20 @@ async function previews(request: Request, env: Env, ctx: ExecutionContext, id: s
     if (!(await env.MEDIA.head(keys.video(id, itemId)))) return fail("The video is still being compressed.");
     plan.pieces = pieces;
     plan.saved = new Date().toISOString();
-    // Saved by hand: no longer the automatic suggestion.
-    delete plan.auto;
     const entry: QueueEntry = { project: id, item: itemId, type: "preview", file: item.file, pieces };
     await writeJson(env, keys.processPreview(id, itemId), entry);
     await env.MEDIA.delete(keys.cutter(id, itemId));
     startProcessing(env, ctx);
   }
-  await writeJson(env, planKey, plan);
-  return json(plan);
+  // Over what's there now: the cuts, saved as they're found, and pieces saved
+  // in the same moment (or in two tabs) undid one another.
+  const written = await updateJson<PreviewPlan>(env.MEDIA, planKey, (current) => {
+    const next = { ...current, ...plan };
+    // Saved by hand: no longer the automatic suggestion.
+    if (plan.pieces) delete next.auto;
+    return next;
+  });
+  return json(written);
 }
 
 // A file from storage, with ranges so a video can play and seek.

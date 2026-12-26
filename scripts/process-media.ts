@@ -45,6 +45,7 @@ import {
   type ItemStatus,
   isVideo,
   keys,
+  LOOP_SIDE,
   type Piece,
   PREVIEW_MAX,
   type QueueEntry,
@@ -155,10 +156,11 @@ async function shownSize(file: string) {
 
 // HandBrake with the owner's settings, capped at 2K and turned to suit the
 // video (see the top of this file).
-async function compress(src: string, out: string) {
+async function compress(src: string, out: string, loop = false) {
   const source = await shownSize(src);
   const portrait = source.height > source.width;
-  const [maxWidth, maxHeight] = portrait ? [VIDEO_SHORT_SIDE, VIDEO_LONG_SIDE] : [VIDEO_LONG_SIDE, VIDEO_SHORT_SIDE];
+  const [long, short] = loop ? [LOOP_SIDE, LOOP_SIDE] : [VIDEO_LONG_SIDE, VIDEO_SHORT_SIDE];
+  const [maxWidth, maxHeight] = portrait ? [short, long] : [long, short];
   await run(HANDBRAKE, [
     "--preset",
     HANDBRAKE_PRESET,
@@ -275,7 +277,8 @@ async function clearFrame(video: string, pieces: Piece[]) {
 // Cutter cut from the compressed video (the owner, 5 Nov; it was the original
 // until then) and joined without loss (frame-exact, so a lossless
 // intermediate rather than a stream copy, which can only cut on keyframes),
-// then one HandBrake encode with the same settings as the video.
+// then one HandBrake encode with the same settings as the video, but no larger
+// than LOOP_SIDE.
 // No sound: previews loop silently.
 async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir: string, auto: boolean) {
   const joined = path.join(dir, "joined.mkv");
@@ -302,7 +305,7 @@ async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir:
     "ultrafast",
     joined,
   ]);
-  const { width, height } = await compress(joined, out);
+  const { width, height } = await compress(joined, out, true);
   const seconds = pieces.reduce((t, p) => t + p.e - p.s, 0);
   console.log(
     `  ${auto ? "automatic " : ""}preview ${seconds.toFixed(1)}s from ${pieces.length} pieces, ${width}×${height} ${mb(fs.statSync(out).size)} in ${Math.round((Date.now() - started) / 1000)}s`
@@ -310,13 +313,24 @@ async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir:
   const key = keys.preview(entry.project, entry.item);
   await uploadVideo(out, key);
   // With which parts of the film it shows, so the site can go from one to the
-  // other at the same moment. Made from pieces saved by hand it begins on
+  // other at the same moment: from the first frame in each to the end of the
+  // last, as a piece may be put down between two frames. Made from pieces saved by hand it begins on
   // another frame than the still, so that's made again too.
   if (!auto) await stillCopies(entry, src, pieces, dir);
   await report(
     { ...entry, type: "preview" },
-    { state: "done", video: key, width, height, pieces, ...(auto ? { auto: true } : { still: true }) }
+    { state: "done", video: key, width, height, pieces: await framesIn(src, pieces), ...(auto ? { auto: true } : { still: true }) }
   );
+}
+
+async function framesIn(video: string, pieces: Piece[]): Promise<Piece[]> {
+  const times = await frameTimes(video);
+  return pieces.map((piece) => {
+    const first = times.findIndex((t) => t >= piece.s - 1e-6);
+    const after = times.findIndex((t) => t >= piece.e - 1e-6);
+    if (first < 0) return piece;
+    return { s: times[first], e: after < 0 ? piece.e : times[after] };
+  });
 }
 
 // A preview saved in the cutter.
@@ -327,13 +341,8 @@ async function processPreview(entry: QueueEntry, dir: string) {
   await makePreview(entry, src, pieces, dir, false);
 }
 
-// Runs through a video (or a piece of it) as the preview cutter does: every
-// frame at 64×36 in grey, each with its own time. `each` returns false to stop.
-// The times are the file's: counted off at the average rate, those of a film
-// whose frames aren't evenly spaced (PR-07, filmed on a phone) drifted.
-async function smallFrames(file: string, each: (luma: Uint8Array, t: number) => boolean | void, piece?: Piece) {
-  const W = 64;
-  const H = 36;
+// When each frame of a video (or a piece of it) shows, in seconds.
+async function frameTimes(file: string, piece?: Piece) {
   const listed = await run("ffprobe", [
     "-v",
     "error",
@@ -345,12 +354,22 @@ async function smallFrames(file: string, each: (luma: Uint8Array, t: number) => 
     "csv=p=0",
     file,
   ]);
-  const times = listed
+  return listed
     .split("\n")
     .map((line) => Number.parseFloat(line))
     .filter(Number.isFinite)
     .sort((a, b) => a - b)
     .filter((t) => !piece || (t >= piece.s - 1e-6 && t < piece.e - 1e-6));
+}
+
+// Runs through a video (or a piece of it) as the preview cutter does: every
+// frame at 64×36 in grey, each with its own time. `each` returns false to stop.
+// The times are the file's: counted off at the average rate, those of a film
+// whose frames aren't evenly spaced (PR-07, filmed on a phone) drifted.
+async function smallFrames(file: string, each: (luma: Uint8Array, t: number) => boolean | void, piece?: Piece) {
+  const W = 64;
+  const H = 36;
+  const times = await frameTimes(file, piece);
   const seek = piece ? ["-ss", String(Math.max(0, (times[0] ?? piece.s) - 0.002))] : [];
   await new Promise<void>((resolve, reject) => {
     const child = spawn("ffmpeg", [

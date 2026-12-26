@@ -50,6 +50,11 @@ export const HANDBRAKE_PRESET = "Fast 2160p60 4K HEVC";
 export const VIDEO_LONG_SIDE = 2560;
 export const VIDEO_SHORT_SIDE = 1440;
 
+// A looping preview is no larger than the still it stands in for in the gallery
+// and the index, their 1500px copy (26 Dec; it was as large as the film): up to
+// 27 MB for 4.5 seconds, for a picture never shown bigger than that copy.
+export const LOOP_SIDE = 1500;
+
 // The splash as the site plays it: at 2K like the other videos (the owner,
 // 7 Nov: VIDEO_LONG_SIDE × VIDEO_SHORT_SIDE, turned for portrait, never
 // enlarged), but H.264 at CRF 28 rather than HEVC, as the one made by hand
@@ -130,6 +135,9 @@ export type ItemStatus = {
   pieces?: Piece[];
   // A preview made by hand: the video's stills were made again with it.
   still?: boolean;
+  // While a new preview is being made, or if that failed: the one before it,
+  // which the site goes on showing.
+  before?: ItemStatus;
   width?: number;
   height?: number;
   at: string;

@@ -117,7 +117,8 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
       } else {
         // A video shows once it's compressed and has its still.
         if (state?.state !== "done" || !state.video || !state.copies) continue;
-        const preview = status[previewStatusId(item.id)];
+        const made = status[previewStatusId(item.id)];
+        const preview = made?.state === "done" ? made : made?.before;
         // Its stills are made again under the same names with a preview made by
         // hand: a new address then, as for the preview below.
         const v = preview?.state === "done" && preview.still ? `?v=${encodeURIComponent(preview.at)}` : "";

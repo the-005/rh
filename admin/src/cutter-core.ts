@@ -130,12 +130,13 @@ export function mountCutter(o: CutterOptions) {
       view = { a: 0, b: duration };
       playT = 0;
       render();
-      makeThumbs();
+      makeThumbs().catch(() => {}); // a filmstrip with gaps; cuts still say if the video can't be read
       if (o.cuts) ready();
-      else findCuts();
+      else await findCuts();
     } catch (error) {
       if (input && cur?.input !== input) input.dispose();
       if (!alive) return;
+      // Lost while it was finding cuts, it stood at "Finding cuts 35%" for good.
       setStatus(error instanceof Error ? error.message : "Couldn't open this video");
       for (const b of buttons()) b.disabled = true;
     }
@@ -178,7 +179,7 @@ export function mountCutter(o: CutterOptions) {
   let thumbTimer = 0;
   const thumbsSoon = () => {
     window.clearTimeout(thumbTimer);
-    thumbTimer = window.setTimeout(() => alive && makeThumbs(), 180);
+    thumbTimer = window.setTimeout(() => alive && makeThumbs().catch(() => {}), 180);
   };
 
   function cellTimes() {
@@ -495,6 +496,14 @@ export function mountCutter(o: CutterOptions) {
   };
   el.track.addEventListener("pointerdown", onDown);
   disposers.push(() => el.track.removeEventListener("pointerdown", onDown));
+  // A piece's × by keyboard: a click that no pointer made.
+  const onKeyClick = (e: MouseEvent) => {
+    const target = e.target as HTMLElement;
+    const piece = e.detail === 0 && target.closest(".del") ? (target.closest(".piece") as HTMLElement | null) : null;
+    if (piece) removePiece(Number(piece.dataset.i));
+  };
+  el.track.addEventListener("click", onKeyClick);
+  disposers.push(() => el.track.removeEventListener("click", onKeyClick));
 
   on(window, "pointermove", (e) => {
     if (!drag || !cur) return;
@@ -554,14 +563,17 @@ export function mountCutter(o: CutterOptions) {
     renderReadout();
   });
 
-  on(window, "pointerup", () => {
+  const letGo = () => {
     if (!drag) return;
     drag = null;
     el.root.classList.remove("dragging");
     hideTip();
     renderTicks();
     edited();
-  });
+  };
+  on(window, "pointerup", letGo);
+  // A touch the phone takes for itself ends without one.
+  on(window, "pointercancel", letGo);
 
   /* ---------- Showing frames and playing the loop ---------- */
 
@@ -675,6 +687,8 @@ export function mountCutter(o: CutterOptions) {
 
   on(window, "keydown", (e) => {
     if ((e.target as HTMLElement | null)?.closest?.("input")) return;
+    // Space on a button presses that button: on Save Preview it played the loop instead.
+    if (e.key === " " && (e.target as HTMLElement | null)?.closest?.("button, a")) return;
     if (!cur) return;
     if (e.key === " ") {
       e.preventDefault();

@@ -121,8 +121,6 @@ async function pipeline(request: Request, env: Env, url: URL) {
     const body = (await request.json()) as { project: string; item: string; cuts: number[]; blanks?: Piece[]; pieces: Piece[] };
     if (!/^[\w-]+$/.test(body.project) || !/^[\w-]+$/.test(body.item)) return json({ error: "Bad item." }, 400);
     const planKey = keys.plan(body.project, body.item);
-    const existing = ((await (await env.MEDIA.get(planKey))?.json()) as PreviewPlan | null) ?? {};
-    if (existing.pieces?.length && !existing.auto) return json({ skipped: true, pieces: existing.pieces });
     const plan: PreviewPlan = {
       cuts: body.cuts,
       ...(body.blanks ? { blanks: body.blanks } : {}),
@@ -130,7 +128,12 @@ async function pipeline(request: Request, env: Env, url: URL) {
       auto: true,
       saved: new Date().toISOString(),
     };
-    await env.MEDIA.put(planKey, JSON.stringify(plan), { httpMetadata: { contentType: "application/json" } });
+    const byHand: { pieces?: Piece[] } = {};
+    await updateJson<PreviewPlan>(env.MEDIA, planKey, (existing) => {
+      byHand.pieces = existing?.pieces?.length && !existing.auto ? existing.pieces : undefined;
+      return byHand.pieces ? null : plan;
+    });
+    if (byHand.pieces) return json({ skipped: true, pieces: byHand.pieces });
     return json({ skipped: false });
   }
 
@@ -148,8 +151,15 @@ async function pipeline(request: Request, env: Env, url: URL) {
     if (body.project === SPLASH_PROJECT) return splashStatus(env, body.item, body.status, body.version);
     const statusKey = keys.status(body.project);
     const status = ((await (await env.MEDIA.get(statusKey))?.json()) as Status | null) ?? {};
-    // A preview's status sits beside its video's, under its own id.
-    status[body.preview ? previewStatusId(body.item) : body.item] = { ...body.status, at: new Date().toISOString() };
+    // A preview's status sits beside its video's, under its own id. Being made
+    // again it keeps the one there is, or the site had none until it was done.
+    const id = body.preview ? previewStatusId(body.item) : body.item;
+    const was = status[id]?.state === "done" ? status[id] : status[id]?.before;
+    status[id] = {
+      ...body.status,
+      ...(body.preview && body.status.state !== "done" && was ? { before: was } : {}),
+      at: new Date().toISOString(),
+    };
     await env.MEDIA.put(statusKey, JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
     if (body.status.state !== "processing") {
       await dequeue(
