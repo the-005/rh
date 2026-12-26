@@ -371,6 +371,11 @@ const PARTED = 0.03;
 const PARTS_WITHIN = 0.7;
 const PARTS_EVERY_MS = 60;
 
+/** While the opening is composed a frame may take this many milliseconds: under 50, so the page still answers in between. */
+const OPENING_MS = 22;
+/** It's composed as if scrolled to from this far back. */
+const OPENS_FROM = AHEAD + 60;
+
 /** Where along the scroll several images come together, which arrangement it is, and which way round. */
 type Gathering = {
   at: number;
@@ -475,6 +480,8 @@ export class Composer {
   private missed = false;
   private time = 0;
   private began: number | null = null;
+  /** The view a visit opens on is still being composed (begin): for this view, and moved on by this much meanwhile. */
+  private opening: { eye: Eye; moved: number } | null = null;
   private nextId = 1;
   private random: () => number;
   /** Composed up to here, going down and going up, in units of scroll. */
@@ -543,12 +550,13 @@ export class Composer {
     if (depth === null) {
       if (!this.splash) return;
       this.splash = null;
-      this.done = { down: this.scroll, up: -this.scroll };
+      if (!this.opening) this.done = { down: this.scroll, up: -this.scroll };
       return;
     }
     if (!this.way || (this.runs.length && !this.splash)) return;
     this.splashAt = depth;
-    const its = { id: 0, key: "splash", x: 0, y: 0, depth, height, width, picture: -1, gone: 0, whole: 1, seen: true };
+    const deep = this.opening ? depth - OPENS_FROM : depth;
+    const its = { id: 0, key: "splash", x: 0, y: 0, depth: deep, height, width, picture: -1, gone: 0, whole: 1, seen: true };
     this.splash = { ...its, size: "large", clear: 1, here: true, on: true, inside: true, middle: true, out: false, spare: false };
   }
 
@@ -566,6 +574,10 @@ export class Composer {
   move(by: number, eye: Eye) {
     this.stride = Math.abs(by);
     if (!by) return;
+    if (this.opening) {
+      this.opening.moved += by;
+      return;
+    }
     this.scroll += by;
     if (this.splash) this.splash.depth += by;
     const tall = eye.halfY > eye.halfX;
@@ -581,6 +593,7 @@ export class Composer {
     this.panning = panning;
     this.time = now;
     if (panning) this.dragged = now;
+    if (this.opening) return;
     this.glides = this.landed && this.was !== null && Math.hypot(eye.x - this.was.x, eye.y - this.was.y) > 0.15;
     this.was = { x: eye.x, y: eye.y };
     this.restsSince = resting ? (this.restsSince ?? now) : null;
@@ -1241,14 +1254,16 @@ export class Composer {
     // laptop's field of view, and every visit opened on a scene half its size, huddled in the middle.
     if (this.shape && this.arrived[0] === Number.NEGATIVE_INFINITY && !this.sameShape(eye)) this.restart();
     if (!going.still) this.heading = going.scroll;
-    if (this.from) {
+    if (this.opening) {
+      if (!this.begin(eye, () => now() - started > Math.max(budget, OPENING_MS))) return;
+    } else if (this.from) {
       this.lands(eye, pans > 0 && going.to ? { ...eye, x: going.to.x, y: going.to.y } : eye, pans > 0, over);
       if (pans > 0) return;
     } else {
       this.from = { x: eye.x, y: eye.y };
       this.done = { down: this.scroll, up: -this.scroll };
-      if (!this.runs.length) this.begin(eye);
-      else this.panned(eye);
+      if (this.runs.length) this.panned(eye);
+      else if (!this.begin(eye, () => now() - started > Math.max(budget, OPENING_MS))) return;
     }
     this.reshaped(eye);
     if (this.missed && pans === 0) {
@@ -1311,6 +1326,7 @@ export class Composer {
     this.group = null;
     this.from = null;
     this.shape = null;
+    this.opening = null;
     this.spares = 0;
     this.version++;
   }
@@ -1417,25 +1433,47 @@ export class Composer {
     this.version++;
   }
 
-  /** As a visit starts the view is already in the middle of things: composed as if it had been scrolled to. */
-  private begin(eye: Eye) {
-    const back = AHEAD + 60;
-    this.scroll -= back;
-    this.done.down = this.scroll;
-    this.near = this.runs;
-    if (this.splash) {
-      this.splash.depth -= back;
-      this.near = [...this.runs, this.splash];
+  /**
+   * As a visit starts the view is already in the middle of things: composed as if it had been scrolled to. A little in
+   * each frame (26 Dec), and nothing shows until it's whole: at once it held a phone's page up for a third of a second,
+   * just as the splash began. False until it's done.
+   */
+  private begin(eye: Eye, over: () => boolean): boolean {
+    const back = OPENS_FROM;
+    const same = (a: number, b: number) => Math.abs(a / b - 1) < 0.01;
+    // The window took another shape meanwhile (a phone's second frame): once more, for that one.
+    if (this.opening && !(same(this.opening.eye.halfX, eye.halfX) && same(this.opening.eye.halfY, eye.halfY))) {
+      const { moved } = this.opening;
+      this.restart();
+      this.scroll += back;
+      if (this.splash) this.splash.depth += back;
+      this.move(moved, eye);
+      this.from = { x: eye.x, y: eye.y };
     }
+    if (!this.opening) {
+      this.opening = { eye: { ...eye }, moved: 0 };
+      this.scroll -= back;
+      this.done.down = this.scroll;
+      if (this.splash) this.splash.depth -= back;
+    }
+    this.near = this.splash ? [...this.runs, this.splash] : this.runs;
+    const { eye: view } = this.opening;
     while (this.done.down < this.scroll + back + AHEAD) {
-      while (this.group) this.build(eye);
-      this.step(1, this.done.down - this.scroll, eye);
+      if (over()) return false;
+      if (this.group) {
+        this.build(view);
+        continue;
+      }
+      this.step(1, this.done.down - this.scroll, view);
       this.done.down += STEP;
     }
-    this.move(back, eye);
+    const { moved } = this.opening;
+    this.opening = null;
+    this.move(back + moved, eye);
     this.done.up = -this.scroll;
     // The view it opens on: these come as their pictures do, late or not.
     for (const run of this.runs) if (this.shows(run, run.depth, eye) && run.depth < SOLID) run.seen = true;
+    return true;
   }
 
   /** One more step of what lies ahead that way; false once it's far enough. */
@@ -2330,6 +2368,7 @@ export class Composer {
 
   /** The images to have ready: in view, or soon to be, whichever way the view goes. */
   mounted(eye: Eye, margin = 240): Run[] {
+    if (this.opening) return [];
     return this.runs.filter(
       (run) =>
         run.depth > run.gone - margin &&
