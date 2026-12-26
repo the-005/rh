@@ -1600,7 +1600,8 @@ export class Composer {
 
   private pickFor(shape: Spot["shape"], among?: number[]) {
     for (let i = 0; i < 40; i++) {
-      const picture = among ? among[Math.floor(this.random() * among.length)] : this.draw();
+      // (No picture left for a family: with only a few in all, each is in use somewhere near.)
+      const picture = among ? (among[Math.floor(this.random() * among.length)] ?? -1) : this.draw();
       if (picture < 0) continue;
       const { aspect } = this.shapes[picture];
       if ((shape === "tall" && aspect > 0.95) || (shape === "wide" && aspect < 1.15) || this.used(picture)) continue;

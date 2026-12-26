@@ -25,7 +25,9 @@
    dark photo. */
 .close {
   position: absolute;
-  top: 1.25rem;
+  /* Its middle level with the wordmark's and the counter's: the row's padding
+     (1rem), half their line, less half of this (padding included). */
+  top: 0.875rem;
   right: 1.5rem;
   background: none;
   border: none;
@@ -75,6 +77,10 @@
 @media screen and (min-width: 53em) {
   .counter {
     top: var(--page-padding, 1.5rem);
+  }
+
+  .close {
+    top: 1.25rem;
   }
 }
 

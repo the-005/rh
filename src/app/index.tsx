@@ -45,6 +45,19 @@ const VIEW_PATHS: Record<View, string> = { gallery: "/", index: "/index", resear
 // index.html decides, before anything paints, so the page's ground can match.
 const SKIP_SPLASH = !document.documentElement.classList.contains("splash");
 
+/**
+ * The project a link asks for, if there is one. A link to one that's gone or
+ * hidden, or cut short on its way here, shows the gallery, with its menu.
+ * Project ids are the client's folder names, which may hold spaces. The router
+ * has decoded the address already, all but a few signs (decodeURI): decoded
+ * again, a name with a % in it was an error, and the page stayed blank.
+ */
+const projectOf = (location: string): string | null => {
+  const name = location.match(/^\/project\/([^/]+)$/)?.[1];
+  if (!name) return null;
+  return ALL_MEDIA.find(({ project }) => project && (project === name || decodeURI(encodeURIComponent(project)) === name))?.project ?? null;
+};
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function App() {
@@ -56,11 +69,7 @@ export function App() {
   const [splashAspect, setSplashAspect] = React.useState(16 / 9);
   const [splashDismissed, setSplashDismissed] = React.useState(SKIP_SPLASH);
 
-  const projectId = React.useMemo(() => {
-    // Project ids are the client's folder names, which may hold spaces.
-    const m = location.match(/^\/project\/([^/]+)$/);
-    return m ? decodeURIComponent(m[1]) : null;
-  }, [location]);
+  const projectId = projectOf(location);
 
   // The page itself follows a moment after its address, in pieces between
   // frames instead of all inside the click (React's deferred value): the
