@@ -126,6 +126,10 @@ export type ItemStatus = {
   video?: string;
   // A preview made automatically from the suggested pieces, not by hand.
   auto?: boolean;
+  // A preview: the parts of the film it shows, in order (site.json has them).
+  pieces?: Piece[];
+  // A preview made by hand: the video's stills were made again with it.
+  still?: boolean;
   width?: number;
   height?: number;
   at: string;
@@ -169,7 +173,8 @@ export const PIECE_MIN = 0.3;
 // instant) and the pieces last saved.
 // `auto` marks pieces suggested by the processing (the automatic preview),
 // which a save in the cutter replaces; pieces saved by hand are never touched.
-export type PreviewPlan = { cuts?: number[]; pieces?: Piece[]; saved?: string; auto?: boolean };
+// `blanks`: where the video is all black or white, which no suggested piece begins on.
+export type PreviewPlan = { cuts?: number[]; blanks?: Piece[]; pieces?: Piece[]; saved?: string; auto?: boolean };
 
 // A splash video: as uploaded, and once made, as the site plays it.
 export type SplashVideo = {

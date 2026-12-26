@@ -118,12 +118,18 @@ async function pipeline(request: Request, env: Env, url: URL) {
   // Refused (skipped) when pieces were saved by hand in the cutter, which an
   // automatic preview never replaces.
   if (url.pathname === "/api/pipeline/plan" && request.method === "PUT") {
-    const body = (await request.json()) as { project: string; item: string; cuts: number[]; pieces: Piece[] };
+    const body = (await request.json()) as { project: string; item: string; cuts: number[]; blanks?: Piece[]; pieces: Piece[] };
     if (!/^[\w-]+$/.test(body.project) || !/^[\w-]+$/.test(body.item)) return json({ error: "Bad item." }, 400);
     const planKey = keys.plan(body.project, body.item);
     const existing = ((await (await env.MEDIA.get(planKey))?.json()) as PreviewPlan | null) ?? {};
-    if (existing.pieces?.length && !existing.auto) return json({ skipped: true });
-    const plan: PreviewPlan = { cuts: body.cuts, pieces: body.pieces, auto: true, saved: new Date().toISOString() };
+    if (existing.pieces?.length && !existing.auto) return json({ skipped: true, pieces: existing.pieces });
+    const plan: PreviewPlan = {
+      cuts: body.cuts,
+      ...(body.blanks ? { blanks: body.blanks } : {}),
+      pieces: body.pieces,
+      auto: true,
+      saved: new Date().toISOString(),
+    };
     await env.MEDIA.put(planKey, JSON.stringify(plan), { httpMetadata: { contentType: "application/json" } });
     return json({ skipped: false });
   }

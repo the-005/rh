@@ -7,7 +7,7 @@
  * - previews: the pieces picked in the preview cutter, cut from the
  *   compressed video, joined and compressed the same way (processPreview);
  *   and, for every new video, an automatic preview from the pieces the cutter
- *   would suggest (autoPreview);
+ *   would suggest (planPreview);
  * - videos: compressed with HandBrake the way the owner does it by hand
  *   (4 Nov): the "Fast 2160p60 4K HEVC" preset with cropping set to none,
  *   capped at 2560 × 1440 ("2K", the cap turned for portrait videos: the
@@ -38,7 +38,7 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
-import { cutDetector, suggestPieces } from "../admin/pieces.ts";
+import { blankFinder, cutDetector, isBlank, suggestPieces } from "../admin/pieces.ts";
 import {
   type Copies,
   HANDBRAKE_PRESET,
@@ -46,6 +46,7 @@ import {
   isVideo,
   keys,
   type Piece,
+  PREVIEW_MAX,
   type QueueEntry,
   SPLASH_CRF,
   VIDEO_LONG_SIDE,
@@ -228,18 +229,46 @@ async function processVideo(entry: QueueEntry, dir: string) {
   );
   const key = keys.video(entry.project, entry.item);
   await uploadVideo(out, key);
-  // Its first frame as a picture (the Strip Video Bench's still), from the
-  // compressed video so it matches what plays: the gallery and the index show
-  // it, and the strip rests on it until the video plays.
-  const still = path.join(dir, "still.png");
-  await run("ffmpeg", ["-y", "-v", "error", "-i", out, "-frames:v", "1", still]);
-  const copies = await webCopies(entry, still, dir);
+  // What its looping preview will be made of comes first: the still is the
+  // loop's own first frame. A failure there leaves the video as it is, with a
+  // still from its beginning.
+  const plan = await planPreview(entry, out).catch((error) => {
+    console.error(`  no automatic preview: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  });
+  const copies = await stillCopies(entry, out, plan?.pieces ?? [], dir);
   await report(entry, { state: "done", video: key, width, height, copies });
-  // The video is ready; its automatic preview follows. A failure there leaves
-  // the video as it is.
-  await autoPreview(entry, out, dir).catch((error) =>
-    console.error(`  no automatic preview: ${error instanceof Error ? error.message : String(error)}`)
-  );
+  if (plan?.auto)
+    await makePreview(entry, out, plan.pieces, dir, true).catch((error) =>
+      console.error(`  no automatic preview: ${error instanceof Error ? error.message : String(error)}`)
+    );
+}
+
+// The picture of a video that the gallery, the index and the strip show until
+// it plays: the first frame of its looping preview, so nothing jumps as the
+// loop starts, or the first one after it that isn't all black or white (26 Dec;
+// it was the film's first frame, and 7 of the 40 films begin on black or
+// white: empty rectangles in the gallery). From the compressed video, so it
+// matches what plays.
+async function stillCopies(entry: QueueEntry, video: string, pieces: Piece[], dir: string) {
+  const still = path.join(dir, "still.png");
+  const at = await clearFrame(video, pieces);
+  // A hair before the frame, or rounding skips it.
+  await run("ffmpeg", ["-y", "-v", "error", "-ss", String(Math.max(0, at - 0.002)), "-i", video, "-frames:v", "1", still]);
+  return webCopies(entry, still, dir);
+}
+
+async function clearFrame(video: string, pieces: Piece[]) {
+  const loop = pieces.length ? pieces : [{ s: 0, e: PREVIEW_MAX }];
+  let at: number | null = null;
+  for (const piece of loop) {
+    await smallFrames(video, (luma, t) => {
+      if (at === null && !isBlank(luma)) at = t;
+      return at === null;
+    }, piece);
+    if (at !== null) return at;
+  }
+  return loop[0].s;
 }
 
 // A preview, as the owner decided (2 Nov): the pieces picked in the Preview
@@ -280,7 +309,14 @@ async function makePreview(entry: QueueEntry, src: string, pieces: Piece[], dir:
   );
   const key = keys.preview(entry.project, entry.item);
   await uploadVideo(out, key);
-  await report({ ...entry, type: "preview" }, { state: "done", video: key, width, height, ...(auto ? { auto: true } : {}) });
+  // With which parts of the film it shows, so the site can go from one to the
+  // other at the same moment. Made from pieces saved by hand it begins on
+  // another frame than the still, so that's made again too.
+  if (!auto) await stillCopies(entry, src, pieces, dir);
+  await report(
+    { ...entry, type: "preview" },
+    { state: "done", video: key, width, height, pieces, ...(auto ? { auto: true } : { still: true }) }
+  );
 }
 
 // A preview saved in the cutter.
@@ -291,8 +327,68 @@ async function processPreview(entry: QueueEntry, dir: string) {
   await makePreview(entry, src, pieces, dir, false);
 }
 
+// Runs through a video (or a piece of it) as the preview cutter does: every
+// frame at 64×36 in grey, each with its own time. `each` returns false to stop.
+// The times are the file's: counted off at the average rate, those of a film
+// whose frames aren't evenly spaced (PR-07, filmed on a phone) drifted.
+async function smallFrames(file: string, each: (luma: Uint8Array, t: number) => boolean | void, piece?: Piece) {
+  const W = 64;
+  const H = 36;
+  const listed = await run("ffprobe", [
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-show_entries",
+    "packet=pts_time",
+    "-of",
+    "csv=p=0",
+    file,
+  ]);
+  const times = listed
+    .split("\n")
+    .map((line) => Number.parseFloat(line))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b)
+    .filter((t) => !piece || (t >= piece.s - 1e-6 && t < piece.e - 1e-6));
+  const seek = piece ? ["-ss", String(Math.max(0, (times[0] ?? piece.s) - 0.002))] : [];
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("ffmpeg", [
+      "-v",
+      "error",
+      ...seek,
+      "-i",
+      file,
+      "-vf",
+      `scale=${W}:${H},format=gray`,
+      "-fps_mode",
+      "passthrough",
+      "-frames:v",
+      String(Math.max(1, times.length)),
+      "-f",
+      "rawvideo",
+      "pipe:1",
+    ]);
+    let pending = Buffer.alloc(0);
+    let frame = 0;
+    let stopped = false;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) return;
+      pending = Buffer.concat([pending, chunk]);
+      while (!stopped && pending.length >= W * H && frame < times.length) {
+        stopped = each(pending.subarray(0, W * H), times[frame]) === false;
+        pending = pending.subarray(W * H);
+        frame++;
+      }
+      if (stopped) child.kill();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => (stopped || code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code} reading frames`))));
+  });
+}
+
 // A video's cuts, found the way the preview cutter finds them (admin/pieces.ts):
-// every frame at 64×36 in grey, compared with the one before.
+// each frame compared with the one before; and where there's nothing to see.
 async function findCuts(file: string) {
   const probe = JSON.parse(
     await run("ffprobe", [
@@ -310,48 +406,35 @@ async function findCuts(file: string) {
   const [num, den] = probe.streams[0].avg_frame_rate.split("/").map(Number);
   const fps = den ? num / den : num || 30;
   const duration = Number(probe.format.duration);
-  const W = 64;
-  const H = 36;
   const detect = cutDetector(fps);
+  const blank = blankFinder();
   const cuts: number[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn("ffmpeg", ["-v", "error", "-i", file, "-vf", `scale=${W}:${H},format=gray`, "-f", "rawvideo", "pipe:1"]);
-    let pending = Buffer.alloc(0);
-    let frame = 0;
-    child.stdout.on("data", (chunk: Buffer) => {
-      pending = Buffer.concat([pending, chunk]);
-      while (pending.length >= W * H) {
-        const cut = detect(pending.subarray(0, W * H), frame / fps);
-        if (cut !== null) cuts.push(cut);
-        pending = pending.subarray(W * H);
-        frame++;
-      }
-    });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code} finding cuts`))));
+  await smallFrames(file, (luma, t) => {
+    const cut = detect(luma, t);
+    if (cut !== null) cuts.push(cut);
+    blank.frame(luma, t);
   });
-  return { cuts, duration };
+  return { cuts, duration, blanks: blank.done(duration) };
 }
 
 // Every video gets a preview straight away, from the pieces the cutter would
 // suggest, so something shows on the site before anyone makes one by hand (the
 // owner, 2 Nov). Pieces saved by hand are never replaced: the site's door
-// refuses the automatic plan then.
-async function autoPreview(entry: QueueEntry, compressed: string, dir: string) {
-  const { cuts, duration } = await findCuts(compressed);
-  const pieces = suggestPieces(cuts, duration);
-  if (!pieces.length) return;
+// refuses the automatic plan then, and says which they are.
+async function planPreview(entry: QueueEntry, compressed: string): Promise<{ pieces: Piece[]; auto: boolean } | null> {
+  const { cuts, duration, blanks } = await findCuts(compressed);
+  const pieces = suggestPieces(cuts, duration, blanks);
+  if (!pieces.length) return null;
   const response = await call(
     "PUT",
     "/api/pipeline/plan",
-    JSON.stringify({ project: entry.project, item: entry.item, cuts, pieces }),
+    JSON.stringify({ project: entry.project, item: entry.item, cuts, blanks, pieces }),
     "application/json"
   );
-  if (((await response.json()) as { skipped: boolean }).skipped) {
-    console.log("  preview made by hand already: no automatic one");
-    return;
-  }
-  await makePreview(entry, compressed, pieces, dir, true);
+  const kept = (await response.json()) as { skipped: boolean; pieces?: Piece[] };
+  if (!kept.skipped) return { pieces, auto: true };
+  console.log("  preview made by hand already: no automatic one");
+  return { pieces: kept.pieces ?? pieces, auto: false };
 }
 
 // A new splash video (see SPLASH_CRF in admin/shared.ts): fitted inside 2K,

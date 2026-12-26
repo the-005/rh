@@ -7,7 +7,7 @@ import styles from "./style.module.css";
  * https://claude.ai/artifact/9sSRfagsPJyATJoHNjHTR9), now that storage hosts
  * them (4 Nov).
  *
- * Each video rests as its still (its first frame, the slot's <img>, so the
+ * Each video rests as its still (its loop's first frame, the slot's <img>, so the
  * arrival, zoom, upgrades and exit treat it like any picture), with the video
  * over it. The video taking up most of the screen plays, muted and looping;
  * the next one down the strip loads its first seconds; the rest load nothing.

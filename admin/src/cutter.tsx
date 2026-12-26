@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Link, useLocation } from "wouter";
 import { api, type CutterRow, mediaUrl } from "./api.ts";
+import type { PreviewPlan } from "../shared.ts";
 import { mountCutter } from "./cutter-core.ts";
 import { Group, Icon, Page } from "./ui.tsx";
 
@@ -69,7 +70,7 @@ export function CutterView({ project, item }: { project: string; item: string })
   const [, navigate] = useLocation();
   const [row, setRow] = React.useState<CutterRow | null>(null);
   const [next, setNext] = React.useState<CutterRow | null>(null);
-  const [plan, setPlan] = React.useState<{ cuts?: number[]; pieces?: { s: number; e: number }[] } | null>(null);
+  const [plan, setPlan] = React.useState<PreviewPlan | null>(null);
   // Shown only while something's happening: opening, saving, an error.
   const [status, setStatus] = React.useState("Opening…");
   const [error, setError] = React.useState("");
@@ -125,10 +126,11 @@ export function CutterView({ project, item }: { project: string; item: string })
       elements: elements as unknown as Parameters<typeof mountCutter>[0]["elements"],
       url: mediaUrl(source),
       cuts: plan.cuts,
+      blanks: plan.blanks,
       pieces: plan.pieces,
       status: setStatus,
-      foundCuts: (cuts) => {
-        api.savePlan(project, item, { cuts }).catch(() => {});
+      foundCuts: (cuts, blanks) => {
+        api.savePlan(project, item, { cuts, blanks }).catch(() => {});
       },
       save: async (pieces) => {
         setStatus("Saving…");

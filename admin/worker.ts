@@ -273,7 +273,7 @@ async function saveProject(request: Request, env: Env, ctx: ExecutionContext, id
       return queues.map((key) => writeJson(env, key, entry));
     })
   );
-  // Videos compressed before they got a still (their first frame, which the
+  // Videos compressed before they got a still (the picture of it the
   // site shows) go round again, while their original is still in storage.
   const stillless = (
     await Promise.all(
@@ -509,9 +509,14 @@ async function previews(request: Request, env: Env, ctx: ExecutionContext, id: s
   const project = await readJson<Project>(env, keys.project(id));
   const item = project?.items.find((i) => i.id === itemId && i.type === "video");
   if (!project || !item) return fail("No such video.", 404);
-  const body = (await request.json()) as { cuts?: unknown; pieces?: unknown };
+  const body = (await request.json()) as { cuts?: unknown; blanks?: unknown; pieces?: unknown };
   const plan = (await readJson<PreviewPlan>(env, planKey)) ?? {};
   if (Array.isArray(body.cuts)) plan.cuts = body.cuts.map(Number).filter(Number.isFinite).slice(0, 5000);
+  if (Array.isArray(body.blanks))
+    plan.blanks = body.blanks
+      .map((p) => ({ s: Number(p?.s), e: Number(p?.e) }))
+      .filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e))
+      .slice(0, 5000);
   if (body.pieces !== undefined) {
     const pieces = cleanPieces(body.pieces);
     if (typeof pieces === "string") return fail(pieces);
