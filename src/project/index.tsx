@@ -628,6 +628,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // screen mid-strip lays it out the other way round: it carries on from the
   // image you were on, centred in the window, so it stays the current one
   // (at the start of a wide window the next image would count as current).
+  const middleOf = (k: number) => clamp((starts[k] ?? 0) + (lengths[k] ?? 0) / 2 - mainLen / 2, 0, maxScroll);
   const wasVertical = React.useRef(vertical);
   React.useEffect(() => {
     const turned = wasVertical.current !== vertical;
@@ -651,8 +652,18 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     if (turned) {
       stopScroll();
       const k = currentRef.current;
-      const at = clamp((starts[k] ?? 0) + (lengths[k] ?? 0) / 2 - mainLen / 2, 0, maxScroll);
+      const at = middleOf(k);
       s.target = at;
+      videos.moved(at);
+      applyScroll(at);
+      return;
+    }
+    // A video fitted to the screen stays in the middle of it.
+    if (videos.fitted !== null) {
+      stopScroll();
+      const at = middleOf(videos.fitted);
+      s.target = at;
+      videos.moved(at);
       applyScroll(at);
       return;
     }

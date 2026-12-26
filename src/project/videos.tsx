@@ -179,8 +179,19 @@ export function useStripVideos({ items, current, active, centre }: Options) {
   /** A click (not a drag) on slot k. */
   const click = (k: number) => {
     if (items[k]?.type !== "video" || !active) return;
-    if (fitted === k) togglePlay(k);
-    else fitVideo(k);
+    if (fitted !== k) {
+      fitVideo(k);
+      return;
+    }
+    // The press stopped the strip: clicked again on its way to the middle, it goes on there.
+    if (fit.current) Object.assign(fit.current, { pos: centre(k), centring: true });
+    togglePlay(k);
+  };
+
+  /** The window was resized or the phone turned: a fitted video stays in the
+   *  middle, at `pos` of the strip as it's laid out now. */
+  const moved = (pos: number) => {
+    if (fit.current) Object.assign(fit.current, { pos, centring: false });
   };
 
   /** Each time the strip moves: a centring that has arrived ends, and moving
@@ -189,8 +200,9 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     const f = fit.current;
     if (!f) return;
     if (f.centring) {
-      if (arrived) f.centring = false;
-      return;
+      if (!arrived) return;
+      // Where it came to rest may be somewhere else: scrolled or dragged on its way.
+      f.centring = false;
     }
     if (Math.abs(pos - f.pos) > UNFIT_PX) unfit();
   };
@@ -385,9 +397,13 @@ export function useStripVideos({ items, current, active, centre }: Options) {
 
   /** Leaving the page: every video stops and goes. */
   const hideAll = () => {
+    // Closed by its own fade the strip is still up: the video played on, unseen,
+    // with its sound, until the page was gone.
+    closing.current = true;
     for (const v of els.current) {
       if (!v) continue;
       v.pause();
+      v.muted = true;
       v.style.transition = "none";
       v.style.opacity = "0";
     }
@@ -433,6 +449,11 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     v.currentTime = Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * v.duration;
   };
 
+  const letGo = () => {
+    seeking.current = false;
+    if (uiFor !== null) showUI(uiFor);
+  };
+
   const controls = (
     <fieldset
       ref={vui}
@@ -453,10 +474,9 @@ export function useStripVideos({ items, current, active, centre }: Options) {
           seekTo(e.clientX);
         }}
         onPointerMove={(e) => seeking.current && seekTo(e.clientX)}
-        onPointerUp={() => {
-          seeking.current = false;
-          if (uiFor !== null) showUI(uiFor);
-        }}
+        onPointerUp={letGo}
+        // Taken over by the system (a call, a gesture): the line stayed in hand.
+        onPointerCancel={letGo}
       >
         <span ref={head} className={`${styles.head} ${styles.headStopped}`} />
       </div>
@@ -487,6 +507,7 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     fitted,
     click,
     scrolled,
+    moved,
     hideAll,
     arrive,
     landed,
