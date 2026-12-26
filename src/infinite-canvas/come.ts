@@ -8,7 +8,8 @@
  *
  * a: far, small and faint first, clearer as it comes closer.
  * b: the same from farther off, and a large one is never first seen large.
- * c: no fading: it opens from a dot in the distance to its true size.
+ * c: no fading: it opens from a dot in the distance to its true size. The owner's pick
+ * (26 Dec), halfway between how full it was then and as full as without it.
  *
  * No page in here: composer.ts runs without one (look.ts reads the address).
  */
@@ -39,8 +40,13 @@ export type Way = {
   nearby: number;
   /** One that has just flown past the camera is back as it was, as the scroll turns: faded in anew, it was a large pale ghost. */
   returns: boolean;
+  /** One that's taller than this share of the screen takes at least this long to be all there (0: as any other). */
+  large: number;
+  calmly: number;
   /** Where two rest one over the other they drift apart (composer.ts, parts). */
   parts: boolean;
+  /** …over this long. */
+  drifts: number;
   /** How strong it is at each share of the way there, as a power: faint for longer. */
   fainter: number;
   /** It grows to its size instead of fading in. */
@@ -58,6 +64,9 @@ export type Way = {
   /** Where a drag lands it covers this (LANDS_ON), and two may come into sight in this many milliseconds (TURNS; laptop and phone). */
   lands: number;
   turn: [number, number];
+  /** With two half open in the last so many milliseconds, a third opens more slowly (laptop and phone; 0: it doesn't): swiped
+   *  sideways after a scroll, all those on their way were there at once. */
+  queue: [number, number];
   /** Placed so that none covers another from this deep on (composer.ts, clear); 0: from where it's as good as gone. */
   apart: number;
 };
@@ -79,7 +88,10 @@ export const WAYS: Record<"a" | "b" | "c", Way> = {
     rests: 800,
     nearby: 35,
     returns: true,
+    large: 0,
+    calmly: 0,
     parts: true,
+    drifts: 900,
     between: [70, 90],
     within: [
       [60, 72],
@@ -87,6 +99,7 @@ export const WAYS: Record<"a" | "b" | "c", Way> = {
     ],
     lands: 0.13,
     turn: [380, 700],
+    queue: [0, 0],
     apart: 800,
     covers: [0.16, 0.16],
     fainter: 1.5,
@@ -110,7 +123,10 @@ export const WAYS: Record<"a" | "b" | "c", Way> = {
     rests: 850,
     nearby: 190,
     returns: false,
+    large: 0,
+    calmly: 0,
     parts: false,
+    drifts: 900,
     between: [100, 100],
     within: [
       [100, 112],
@@ -118,6 +134,7 @@ export const WAYS: Record<"a" | "b" | "c", Way> = {
     ],
     lands: 0.13,
     turn: [600, 600],
+    queue: [0, 0],
     apart: 0,
     fainter: 1.5,
     opens: false,
@@ -125,30 +142,35 @@ export const WAYS: Record<"a" | "b" | "c", Way> = {
     more: 3,
   },
   c: {
-    far: 780,
-    full: 430,
-    leaves: 720,
-    gone: 830,
-    focus: 610,
-    solid: 560,
-    arrived: 660,
-    lost: 700,
-    over: 190,
+    far: 795,
+    full: 440,
+    leaves: 850,
+    gone: 950,
+    focus: 620,
+    solid: 590,
+    arrived: 641,
+    lost: 656,
+    over: 210,
     overNear: 190,
-    steady: 0,
+    steady: 1000,
     slides: 0,
     rests: 850,
     nearby: 190,
     returns: false,
-    parts: false,
-    between: [100, 100],
+    large: 0.2,
+    calmly: 1050,
+    parts: true,
+    drifts: 700,
+    between: [85, 85],
     within: [
-      [100, 112],
-      [100, 112],
+      [74, 86],
+      [74, 86],
     ],
     lands: 0.13,
-    turn: [600, 600],
-    apart: 0,
+    turn: [380, 500],
+    queue: [0, 620],
+    apart: 800,
+    covers: [0.16, 0.16],
     fainter: 1.5,
     opens: true,
     first: 0,

@@ -83,6 +83,8 @@ export type Run = {
   nearby?: boolean;
   /** A drag brought it in, over the edge. */
   slides?: boolean;
+  /** It's open far enough to be clearly seen (Way.opens). */
+  opened?: boolean;
   /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
   drift?: { x: number; y: number; ms: number; done: number };
   shown?: number;
@@ -401,6 +403,12 @@ const MOST_RUNS = 4000;
 /** One that's asked to make way fades over this long, and is back over that long (scene.tsx: MAKES_WAY_MS, FADE_MS). */
 const STEPS_BACK_MS = 100;
 const STEPS_UP_MS = 79;
+/** An image that opens is clearly seen from this far on its way, at two fifths of its size. */
+const HALF_OPEN = 0.43;
+/** Smaller than this share of the screen's height it's a dot. */
+const A_DOT = 0.025;
+/** One that lets two others go first opens at this much of its pace. */
+const SLOWER = 0.2;
 /** Less of it than this on screen as it slides in over the edge: it's there at once. */
 const SLIVER = 0.4;
 /** The splash's image (scene.tsx, SplashPlane) is as good as gone from this deep, and no photo lies in its way until then. */
@@ -508,6 +516,8 @@ export class Composer {
   /** When it last looked for two that rest one over the other (parts). */
   private partedAt = 0;
   private partsAt = 0;
+  /** When the last two were half open, the latest first (Way.queue). */
+  private opened = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   /** It has been dragged: until then nothing here changes how it scrolls. */
   private landed = false;
   /** Since when nothing has held the middle, not counting pans. */
@@ -688,6 +698,8 @@ export class Composer {
         const { behind } = this.rules;
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
         // (With `parts`, not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
+        // Where nothing fades, one that's there stays there: covered for a moment, it was gone and back in a fifth of a second.
+        if (this.way?.parts && this.way.opens && run.here && run.depth > FOCUS) continue;
         const passes = !this.way?.parts || run.depth < FOCUS || (run.here && !run.recedes);
         if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
@@ -871,6 +883,14 @@ export class Composer {
           if (come < to) come = Math.min(to, come + step);
         }
       }
+      // A large one takes its time, however fast the scroll: near the camera it was there in a tenth of a second.
+      const from = run.come ?? 0;
+      if (way.large && come > from && run.height / (2 * run.depth * halfY) > way.large) come = Math.min(come, from + ms / way.calmly);
+      // Not a third at once: while two have only just opened, one that isn't half open yet takes its time (but not as a dot).
+      const queue = way.queue[this.rules.tall ? 1 : 0];
+      const dot = (run.height * eased(from)) / (2 * run.depth * halfY) < A_DOT;
+      if (queue && come > from && !dot && from < HALF_OPEN && this.time - this.opened[1] < queue)
+        come = from + (come - from) * SLOWER;
       run.come = come;
       if (come <= 0.004 && (still || run.recedes)) {
         run.here = false;
@@ -878,6 +898,8 @@ export class Composer {
       }
     }
     const come = run.come ?? 0;
+    if (come >= HALF_OPEN && !run.opened) this.opened = [this.time, this.opened[0]];
+    run.opened = come >= HALF_OPEN;
     if (way.opens) return { strength: come > 0 ? run.room : 0, size: eased(come) };
     return { strength: come ** way.fainter * run.room, size: 1 };
   }
@@ -894,7 +916,7 @@ export class Composer {
     for (const run of this.runs) {
       if (!run.drift) continue;
       run.drift.ms += passed;
-      const done = eased(run.drift.ms / PARTS_MS);
+      const done = eased(run.drift.ms / (this.way?.drifts ?? PARTS_MS));
       run.x += run.drift.x * (done - run.drift.done);
       run.y += run.drift.y * (done - run.drift.done);
       run.drift.done = done;
