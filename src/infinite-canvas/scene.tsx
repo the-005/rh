@@ -72,7 +72,7 @@ import {
 import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
 import styles from "./style.module.css";
 import { AS_BEFORE } from "./feel";
-import { AT_ONCE, COMPOSED, KIND } from "./look";
+import { AT_ONCE, COME, COMPOSED, KIND } from "./look";
 import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
 import {
@@ -410,6 +410,13 @@ function MediaPlane({
     askedFor: initialCycle,
     /** Close to the camera, it came from behind it (nearStrength). */
     arrives: false,
+    /** With a way to come in (come.ts): what the camera's side leaves of it, how far it has come to the cursor (hover) and
+     *  back from a project (lit), and its size by its own (the composer's). */
+    near: 0,
+    held: 0,
+    lit: 1,
+    shows: 0,
+    grown: 1,
     cycleX: born.place.x,
     cycleY: born.place.y,
   });
@@ -668,6 +675,10 @@ function MediaPlane({
             const halfX = (halfY * _state.size.width) / _state.size.height;
             at = composer.landing(placed, Math.max(at, placed.whole), { x: placed.x, y: placed.y, halfX, halfY });
             placed.depth = at;
+            if (COME) {
+              placed.come = 1;
+              state.grown = 1;
+            }
           }
           state.absoluteZOffset += at - zOff;
           zOff = at;
@@ -682,7 +693,7 @@ function MediaPlane({
           x: state.cycleX,
           y: state.cycleY,
           z: INITIAL_CAMERA_Z - zOff,
-          h: run?.from.h ?? mesh.scale.y,
+          h: homeward && COME ? scale.y : (run?.from.h ?? mesh.scale.y),
           o: homeward ? 1 : (run?.from.o ?? material.opacity),
         };
         run = heroRunRef.current = {
@@ -819,6 +830,26 @@ function MediaPlane({
           : naturalTarget;
     if (isPlaneOpening(regKey)) {
       // As it is, until it flies.
+    } else if (COME && placed && composer) {
+      // How it comes into sight follows its depth (come.ts, composer.ts). The rest as below: past the camera with its
+      // depth, to full strength under the cursor, out of sight while a project is open.
+      const ease = (over: number) => 1 - Math.exp(-cam.frameMs / over);
+      state.near = lerp(
+        state.near,
+        nearFade,
+        ease(nearFade > state.near && absDepth < 1.6 * placed.whole ? FADE_IN_NEAR_MS : FADE_MS)
+      );
+      if (cam.rest <= 0.5) state.near = Math.min(state.near, nearFade);
+      const dark = hidden || isDimmedPlane(regKey);
+      state.lit = hidden ? 0 : lerp(state.lit, dark ? 0 : 1, ease(FADE_MS));
+      if (!dark) {
+        const halfY = Math.tan(((_state.camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
+        const { strength, size } = composer.coming(placed, nearFade, cam.rest, cam.frameMs, halfY);
+        state.held = lerp(state.held, hovered ? HOVER_GAIN : 0, ease(FADE_MS));
+        state.shows = strength > 0 ? state.near * lerp(strength, 1, state.held) : 0;
+        state.grown = size;
+      }
+      state.opacity = state.shows * state.lit;
     } else if (AS_BEFORE) {
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
     } else {
@@ -836,7 +867,8 @@ function MediaPlane({
     }
 
     // They come into sight one after another.
-    if (placed && composer && !hidden && !isDimmedPlane(regKey)) state.opacity = composer.show(placed, state.opacity, naturalTarget);
+    if (placed && composer && !COME && !hidden && !isDimmedPlane(regKey))
+      state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
@@ -862,7 +894,7 @@ function MediaPlane({
     }
 
     // Shrinking away as the index opens, or growing back (view-shrink.ts).
-    const viewScale = galleryScale(regKey, zOffset);
+    const viewScale = galleryScale(regKey, zOffset) * state.grown;
     mesh.scale.set(displayScale.x * viewScale, displayScale.y * viewScale, 1);
 
     // Depth de-confliction. Camera-relative direction flips mean two nearby
@@ -990,6 +1022,11 @@ function MediaPlane({
   );
 }
 
+const SPLASH_HEIGHT = 40;
+/** How deep the splash's image starts: where it fills the window, as the video did (object-fit: cover). */
+const splashDepth = (aspect: number, viewportAspect: number, tanHalfFov: number) =>
+  aspect >= viewportAspect ? SPLASH_HEIGHT / (2 * tanHalfFov) : (SPLASH_HEIGHT * aspect) / (2 * tanHalfFov * viewportAspect);
+
 function SplashPlane({
   src,
   aspect,
@@ -1009,15 +1046,13 @@ function SplashPlane({
   const [texture, setTexture] = React.useState<THREE.Texture | null>(null);
   const { size, camera } = useThree();
 
-  const SPLASH_HEIGHT = 40;
   const displayScale = new THREE.Vector3(SPLASH_HEIGHT * aspect, SPLASH_HEIGHT, 1);
 
   // Compute the zOffset at which the plane fills the viewport (matching object-fit: cover)
   const fov = (camera as THREE.PerspectiveCamera).fov ?? 60;
   const tanHalfFov = Math.tan((fov * Math.PI) / 180 / 2);
   const viewportAspect = size.width / size.height;
-  const startZOffset =
-    aspect >= viewportAspect ? SPLASH_HEIGHT / (2 * tanHalfFov) : (SPLASH_HEIGHT * aspect) / (2 * tanHalfFov * viewportAspect);
+  const startZOffset = splashDepth(aspect, viewportAspect, tanHalfFov);
 
   const initialAbsoluteZ = startZOffset + cameraGridRef.current.cumulativeScroll;
   const localState = React.useRef({
@@ -1491,10 +1526,13 @@ function SceneController({
           (picture) => isLoaded(media[picture]),
           KIND,
           (picture) => isLoaded(media[picture]),
-          AT_ONCE
+          AT_ONCE,
+          COME
         )
       : null
   );
+  /** The splash's image is still to come; without a splash it counts as landed. */
+  const splashRef = React.useRef<"waits" | "landed">(document.documentElement.classList.contains("splash") ? "waits" : "landed");
   const [placed, setPlaced] = React.useState<Run[]>([]);
   const placedRef = React.useRef({ ids: "", at: 0 });
 
@@ -1967,6 +2005,17 @@ function SceneController({
       const halfY = Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
       const eye: Eye = { x: s.basePos.x, y: s.basePos.y, halfX: (halfY * frame.size.width) / frame.size.height, halfY };
       composer.setRules(rulesFor(KIND, halfY > eye.halfX));
+      // The splash's image takes its place in the middle, and nothing is composed in its way (come.ts).
+      if (COME && splashRef.current !== "landed") {
+        const aspect = splashAspect ?? 16 / 9;
+        if (splashRef.current === "waits" || splashSrc)
+          composer.splashes(splashDepth(aspect, eye.halfX / halfY, halfY), SPLASH_HEIGHT, SPLASH_HEIGHT * aspect);
+        if (splashSrc) splashRef.current = "landed";
+        else if (previewsMayPlay()) {
+          composer.splashes(null);
+          splashRef.current = "landed";
+        }
+      }
       composer.move(depthStep, eye);
       if (!frozen) {
         const { rest, pace } = cameraGridRef.current;
@@ -2218,9 +2267,9 @@ export function InfiniteCanvasScene({
   cameraFov = 60,
   cameraNear = 1,
   // Past the fog, or images would pop in where the camera stops seeing.
-  cameraFar = COMPOSED ? Math.max(500, fogOf(KIND).far + 40) : 500,
-  fogNear = COMPOSED ? fogOf(KIND).near : 240,
-  fogFar = COMPOSED ? fogOf(KIND).far : 480,
+  cameraFar = COMPOSED ? Math.max(500, fogOf(KIND, COME).far + 40) : 500,
+  fogNear = COMPOSED ? fogOf(KIND, COME).near : 240,
+  fogFar = COMPOSED ? fogOf(KIND, COME).far : 480,
   backgroundColor = "#ffffff",
   fogColor = "#ffffff",
   splashSrc,
