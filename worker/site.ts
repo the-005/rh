@@ -272,6 +272,13 @@ export default {
         return json({ error: error instanceof Error ? error.message : String(error) }, 500);
       }
     }
-    return env.ASSETS.fetch(request);
+    const file = await env.ASSETS.fetch(request);
+    // A script or stylesheet that isn't there (asked for while a deploy is still
+    // spreading) is a 404, not the page every unknown address gets: browsers
+    // keep what comes from /assets for a year (public/_headers), and one that
+    // had kept the page as a script would have shown a blank site ever after.
+    if (url.pathname.startsWith("/assets/") && file.headers.get("content-type")?.startsWith("text/html"))
+      return new Response("Not found.", { status: 404, headers: { "cache-control": "no-store" } });
+    return file;
   },
 } satisfies ExportedHandler<Env>;

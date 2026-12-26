@@ -72,6 +72,7 @@ import {
   holdTexture,
   isLoaded,
   largeOf,
+  reloadTextures,
   setPool,
   TAKES_LARGE,
   uploadTextures,
@@ -295,10 +296,14 @@ function MediaPlane({
     if (!sharper) return;
     const large = largeOf(sharper);
     const letGo = holdTexture(large);
+    // It can come in once it's no longer asked for (a project closed on another
+    // image meanwhile): then it would be drawn over that one.
+    let wanted = true;
     getTexture(large, (tex) => {
-      sharpRef.current = tex;
+      if (wanted) sharpRef.current = tex;
     });
     return () => {
+      wanted = false;
       sharpRef.current = null;
       letGo();
     };
@@ -387,6 +392,12 @@ function MediaPlane({
         if (isRehearsing()) getMeshScreenRect(mesh, _state.camera);
         const homeward = heroTw.mode === "out" && !isRehearsing();
         if (homeward) {
+          // It goes home as the image the page closed on: the composer keeps
+          // room for that one's shape from here on, and counts it as shown.
+          if (override) {
+            placed.width = placed.height * (override.width / override.height);
+            placed.picture = Math.max(0, mediaPool.indexOf(override));
+          }
           // It keeps its depth there, and lands clear of the others.
           const cam = _state.camera as THREE.PerspectiveCamera;
           const halfY = Math.tan((cam.fov * Math.PI) / 360);
@@ -1234,6 +1245,7 @@ function SceneController({
     canvas.addEventListener("touchmove", onTouchMove, { passive: false });
     canvas.addEventListener("touchend", onTouchEnd, { passive: false });
     canvas.addEventListener("touchcancel", onTouchCancel);
+    canvas.addEventListener("webglcontextrestored", reloadTextures);
 
     return () => {
       canvas.removeEventListener("mousedown", onMouseDown);
@@ -1245,6 +1257,7 @@ function SceneController({
       canvas.removeEventListener("touchmove", onTouchMove);
       canvas.removeEventListener("touchend", onTouchEnd);
       canvas.removeEventListener("touchcancel", onTouchCancel);
+      canvas.removeEventListener("webglcontextrestored", reloadTextures);
     };
   }, [gl]);
 

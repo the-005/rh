@@ -220,6 +220,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // went home twice, a step in the browser's history that led nowhere, and
   // pressed in the flight home it cut that short, so the image jumped.
   const closingRef = React.useRef(false);
+  const fadeRef = React.useRef<gsap.core.Tween | null>(null);
   // Closing, with the plane still waiting for the picture it takes home.
   const waitingRef = React.useRef(false);
   // The page's image has taken over from the plane: from here a close fades.
@@ -233,6 +234,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       timersRef.current = [];
       cancelAnimationFrame(rafRef.current);
       gsap.killTweensOf([scrollRef.current, ovRef.current]);
+      // Left while it fades out (Back): its end would go home from the page
+      // Back went to.
+      fadeRef.current?.kill();
       if (holdRef.current) clearTimeout(holdRef.current.timer);
     },
     []
@@ -361,7 +365,10 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     return best;
   };
 
-  const applyScroll = (pos: number, arrived = false) => {
+  const applyScroll = (at: number, arrived = false) => {
+    // Never past the last image: a window made smaller shortens the strip under
+    // a glide or a fling that's still on its way to the old end.
+    const pos = Math.min(at, layoutRef.current.maxScroll);
     scrollRef.current.pos = pos;
     if (rowRef.current)
       rowRef.current.style.transform = layoutRef.current.vertical
@@ -413,8 +420,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       onUpdate: () => applyScroll(s.pos),
       onComplete: () => {
         s.flinging = false;
-        s.target = s.pos;
         applyScroll(s.pos, true);
+        s.target = s.pos;
       },
     });
   };
@@ -971,7 +978,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     releaseTransition();
     const overlay = overlayRef.current;
     if (overlay) {
-      gsap.to(overlay, { opacity: 0, duration: 0.3, ease: "css", onComplete: onClose });
+      fadeRef.current = gsap.to(overlay, { opacity: 0, duration: 0.3, ease: "css", onComplete: onClose });
     } else {
       onClose();
     }

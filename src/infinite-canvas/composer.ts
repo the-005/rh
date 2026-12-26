@@ -349,8 +349,11 @@ const BEHIND_COSTS = 1.5;
 const PASSES = 8;
 /** What it remembers of the images it placed, so the next ones differ. */
 const REMEMBERS = 16;
-/** A picture comes again when all others there have been shown since, and never within so many images. */
+/** A picture comes again when all others there have been shown since, and never within so many images… */
 const LEAST_APART = 25;
+/** …or, on a site with fewer than FEW pictures, half as many as it has; and there it may be in the gallery twice, farther
+ *  apart than one can see (judge). Kept to one place each, they ran out as one scrolled on, and the gallery stayed empty. */
+const FEW = 120;
 /** Depths tried between where an image would best land and where it was (landing). */
 const LANDINGS = 12;
 const MOST_RUNS = 4000;
@@ -486,6 +489,8 @@ export class Composer {
   private plan = new Map<number, { from: number; to: number; images: number }>();
 
   private shapes: Shape[];
+  private few: boolean;
+  private leastApart: number;
   private rules: Rules;
   private asked: Rules | null = null;
   /** Whether a new image may take this picture: only one that's there, while there are any (draw). */
@@ -505,6 +510,8 @@ export class Composer {
     this.way = come ? WAYS[come] : null;
     if (this.way) seeWay(this.way);
     this.shapes = shapes;
+    this.few = shapes.length < FEW;
+    this.leastApart = Math.min(LEAST_APART, Math.floor(shapes.length / 2) - 1);
     this.rules = this.wider(rules);
     this.loaded = loaded;
     this.hasCome = hasCome;
@@ -1143,7 +1150,8 @@ export class Composer {
         Math.abs(run.x - eye.x) - run.width / 2 < wide &&
         Math.abs(run.y - eye.y) - run.height / 2 < high
     );
-    this.pictures = new Set(this.near.map((run) => run.picture));
+    const inUse = this.few ? this.near.filter((run) => run.depth > 0 && run.depth < LOST) : this.near;
+    this.pictures = new Set(inUse.map((run) => run.picture));
     if (this.splash) this.near.push(this.splash);
   }
 
@@ -1206,12 +1214,12 @@ export class Composer {
       best = picture;
       if (shown < 0) break;
     }
-    return since < this.shownCount - LEAST_APART ? best : unloaded;
+    return since < this.shownCount - this.leastApart ? best : unloaded;
   }
 
   /** Whether a picture was shown only just now, or could be seen together with itself. */
   private used(picture: number) {
-    return this.pictures.has(picture) || (this.shownAt.get(picture) ?? Number.NEGATIVE_INFINITY) > this.shownCount - LEAST_APART;
+    return this.pictures.has(picture) || (this.shownAt.get(picture) ?? Number.NEGATIVE_INFINITY) > this.shownCount - this.leastApart;
   }
 
   /**
@@ -1987,6 +1995,8 @@ export class Composer {
       for (const other of sample.boxes) {
         const o = other.box;
         if (other.run === this.splash) continue;
+        // Never in view together with itself (possible only where there are FEW).
+        if (other.run.picture === run.picture) return Number.POSITIVE_INFINITY;
         const lean = 3 * Math.abs(1 / depth - other.close);
         const airX = (rules.air * 2 * eye.halfY + lean) / eye.halfX;
         const airY = rules.air * 2 + lean / eye.halfY;

@@ -4,14 +4,15 @@
 {
   "name": "rh",
   "compatibility_date": "2026-11-01",
-  // Only /api/* and /media/* run this: what the site shows, read from storage,
-  // its files in storage, and the door the processing comes through (see
-  // worker/site.ts). Everything else is the static site, served as before.
+  // Only /api/*, /media/* and /assets/* run this: what the site shows, read
+  // from storage, its files in storage, and the door the processing comes
+  // through; and a missing script is a 404, not the page (see worker/site.ts).
+  // Everything else is the static site, served as before.
   "main": "./worker/site.ts",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/media/*"],
+    "run_worker_first": ["/api/*", "/media/*", "/assets/*"],
     // A single-page app: /index, /research, /about and /project/:id all get
     // index.html with a 200, so a reload or a shared link works. Real files
     // (images, fonts, video) are served first.

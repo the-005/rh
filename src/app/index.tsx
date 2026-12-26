@@ -19,24 +19,14 @@ const ALL_MEDIA: MediaItem[] = MEDIA;
 // The project page, with GSAP, which only it uses, is a script of its own,
 // fetched as the app first draws (20 Dec): bundled with the app it was 33KB
 // more for the first paint to wait for, 1.3s to 1.6s on a phone's connection.
-// By the time an image can be clicked it's long in.
-type ProjectModule = { default: (typeof import("~/src/project"))["ProjectPage"] };
-let projectModule: ProjectModule | null = null;
-const loadProjectPage = () =>
-  import("~/src/project").then((m) => {
-    projectModule = { default: m.ProjectPage };
-    return projectModule;
-  });
-// Once it's in, it's handed over on the spot, not through a promise. React
-// can't see that a promise is already settled: the first image clicked in a
-// visit showed the (empty) fallback, and React holds what follows a fallback
-// back for 300ms, so the flight set off a third of a second after the click.
-const ProjectPage = React.lazy(() => {
-  const loaded = projectModule;
-  if (!loaded) return loadProjectPage();
-  // biome-ignore lint/suspicious/noThenProperty: React only calls then(), and this one answers at once.
-  return { then: (use: (m: ProjectModule) => void) => use(loaded) } as unknown as Promise<ProjectModule>;
-});
+// By the time an image can be clicked it's long in. Not React.lazy: that shows
+// a fallback first, and React holds what follows one back for 300ms, so the
+// first flight of a visit set off a third of a second after the click; and one
+// failed download would take the whole site off the page.
+type ProjectPageType = (typeof import("~/src/project"))["ProjectPage"];
+const loadProjectPage = () => import("~/src/project").then((m) => m.ProjectPage);
+/** The page was loaded on a project's own link. */
+const BEGAN_ON_PROJECT = window.location.pathname.startsWith("/project/");
 
 const VIEW_PATHS: Record<View, string> = { gallery: "/", index: "/index", research: "/research", about: "/about" };
 
@@ -62,14 +52,37 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function App() {
   const [location, navigate] = useLocation();
-  React.useEffect(() => {
-    void loadProjectPage();
-  }, []);
+  const [ProjectPage, setProjectPage] = React.useState<ProjectPageType | null>(null);
   const [splashFrame, setSplashFrame] = React.useState<string | null>(null);
   const [splashAspect, setSplashAspect] = React.useState(16 / 9);
   const [splashDismissed, setSplashDismissed] = React.useState(SKIP_SPLASH);
 
   const projectId = projectOf(location);
+
+  // Its script as the app starts, or, if it didn't come, as a project is opened.
+  // A browser may remember that it failed, and after a deploy it's gone for
+  // good: then the project's own link is loaded anew, once, if the site can be
+  // reached at all. If not, the gallery stays.
+  React.useEffect(() => {
+    if (ProjectPage) return;
+    let left = false;
+    loadProjectPage().then(
+      (page) => left || setProjectPage(() => page),
+      async () => {
+        if (left || !projectId) return;
+        const reached = await fetch("/", { method: "HEAD", cache: "no-store" }).then(
+          (r) => r.ok,
+          () => false
+        );
+        if (left) return;
+        if (reached && !BEGAN_ON_PROJECT) window.location.reload();
+        else navigate("/", { replace: true });
+      }
+    );
+    return () => {
+      left = true;
+    };
+  }, [projectId, ProjectPage]);
 
   // The page itself follows a moment after its address, in pieces between
   // frames instead of all inside the click (React's deferred value): the
@@ -179,10 +192,8 @@ export function App() {
       {view === "research" && !projectId && <ResearchPage />}
       {view === "about" && !projectId && <AboutPage />}
       {view === "index" && !projectId && <IndexPage leaving={leavingIndex} />}
-      {projectId && openId === projectId && (
-        <React.Suspense fallback={null}>
-          <ProjectPage key={projectId} id={projectId} onClose={() => navigate("/")} />
-        </React.Suspense>
+      {ProjectPage && projectId && openId === projectId && (
+        <ProjectPage key={projectId} id={projectId} onClose={() => navigate("/")} />
       )}
       <SettingsPanel />
     </>

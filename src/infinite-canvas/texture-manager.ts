@@ -80,6 +80,8 @@ export const holdTexture = (item: MediaItem) => {
 type Source = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
 const textureCache = new Map<string, THREE.Texture>();
+/** What each texture is of, to fetch it again (reloadTextures). */
+const itemOf = new WeakMap<THREE.Texture, MediaItem>();
 const loadCallbacks = new Map<string, Set<(tex: THREE.Texture) => void>>();
 const loader = new THREE.ImageLoader();
 const ready: { key: string; texture: THREE.Texture; image: Source; bitmap?: boolean }[] = [];
@@ -271,6 +273,10 @@ const load = ({ key, src, item, texture }: Queued): Promise<void> => {
   });
 };
 
+// Manifest URLs are relative — resolve from the site root, not the current
+// route, or every texture 404s when the app is entered via /project/x.
+const srcOf = (key: string) => (key.startsWith("/") || key.includes("://") ? key : `/${key}`);
+
 export const getTexture = (item: MediaItem, onLoad?: (texture: THREE.Texture) => void): THREE.Texture => {
   const key = item.canvasUrl;
   const existing = textureCache.get(key);
@@ -290,14 +296,11 @@ export const getTexture = (item: MediaItem, onLoad?: (texture: THREE.Texture) =>
   if (onLoad) callbacks.add(onLoad);
   loadCallbacks.set(key, callbacks);
 
-  // Manifest URLs are relative — resolve from the site root, not the current
-  // route, or every texture 404s when the app is entered via /project/x.
-  const src = key.startsWith("/") || key.includes("://") ? key : `/${key}`;
-
   // The texture exists at once; its image arrives later, as with TextureLoader,
   // once its turn in the downloads comes (pump).
   const texture = new THREE.Texture();
-  queued.set(key, { key, src, item, texture, now: false, soon: false, since: frame, at: performance.now() });
+  itemOf.set(texture, item);
+  queued.set(key, { key, src: srcOf(key), item, texture, now: false, soon: false, since: frame, at: performance.now() });
   textureCache.set(key, texture);
   return texture;
 };
@@ -385,6 +388,30 @@ const sendStrip = (renderer: THREE.WebGLRenderer) => {
     done(job.key, texture);
   }
 };
+
+/**
+ * The browser took the graphics chip's memory away and gave it back empty (a
+ * laptop that slept, a driver that restarted). three.js sends its textures
+ * again by itself, from the image each one keeps; a computer's went up in
+ * strips and keep none (sendStrip), so they stayed blank until a reload. They
+ * come from the browser's cache once more, the ones on screen first.
+ */
+export function reloadTextures() {
+  for (let i = striping.length - 1; i >= 0; i--) {
+    if (striping[i].next === 0) continue;
+    for (const strip of striping[i].strips.slice(striping[i].next)) strip.close();
+    striping.splice(i, 1);
+  }
+  const waiting = new Set([...striping, ...ready].map((job) => job.key));
+  for (const [key, texture] of textureCache) {
+    const item = itemOf.get(texture);
+    if (!item || texture.source.dataReady || queued.has(key) || waiting.has(key)) continue;
+    if (isTextureLoaded(texture) && !key.endsWith(LARGE)) onGpu--;
+    texture.userData.uploaded = false;
+    if (!loadCallbacks.has(key)) loadCallbacks.set(key, new Set());
+    queued.set(key, { key, src: srcOf(key), item, texture, now: false, soon: true, since: frame, at: performance.now() });
+  }
+}
 
 /** The gallery's pictures, for loading the ones no image has carried yet (fillStock). */
 let pool: MediaItem[] = [];
