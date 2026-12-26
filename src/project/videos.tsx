@@ -59,7 +59,7 @@ const UI_IDLE_MS = 1200; // the controls fade this long after the last click or 
 export const UNFIT_PX = 40; // scrolling this far from a fitted video puts it back in the strip
 const MARGIN = 18; // the controls keep this far from the screen's edges
 
-// Taking over from the loop as it plays (?video=b): the film is sent this far
+// Taking over from the loop as it plays (?video=b, or a film that comes late): the film is sent this far
 // ahead of it and set off as the loop gets there, then runs a little faster or
 // slower, unseen, until the two are this close.
 const AHEAD_S = 0.4;
@@ -192,7 +192,8 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     setFitted(k);
     load(k, "auto");
     const v = els.current[k];
-    if (v) {
+    // The clicked one may still be waiting for its film, its loop playing on (arrive).
+    if (v && !(k === 0 && carry.current)) {
       v.classList.add(styles.videoOn);
       if (v.paused) v.play().catch(() => {});
     }
@@ -302,28 +303,6 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       c.stop();
       show(v);
     };
-    const { picture } = lent;
-    if (!c.follows || !(picture instanceof HTMLVideoElement)) {
-      let there = false;
-      seek(v, lent.at(), () => {
-        there = true;
-      });
-      const wait = () => {
-        if (there && v.readyState >= 2 && c.landed) {
-          goesOn.current = true;
-          takeOver();
-          v.play().catch(() => {});
-        }
-        if (!done) raf = requestAnimationFrame(wait);
-      };
-      raf = requestAnimationFrame(wait);
-      return;
-    }
-    // The loop itself, in the strip: what the gallery's image shows is this video.
-    picture.className = styles.video;
-    picture.style.transition = "none";
-    v.before(picture);
-    c.up.push(picture);
     let ahead = AHEAD_S;
     let due = 0;
     let since = 0;
@@ -358,6 +337,39 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       } else if (Math.abs(off) > LOST_S) aim();
       else v.playbackRate = Math.min(1.5, Math.max(0.5, 1 - off * 4));
     };
+    const { picture } = lent;
+    if (picture instanceof HTMLVideoElement) {
+      // The loop itself, in the strip: what the gallery's image shows is this video.
+      picture.className = styles.video;
+      picture.style.transition = "none";
+      v.before(picture);
+      c.up.push(picture);
+    }
+    if (!c.follows) {
+      let there = false;
+      seek(v, lent.at(), () => {
+        there = true;
+      });
+      const wait = () => {
+        if (done) return;
+        raf = requestAnimationFrame(wait);
+        if (!c.landed) return;
+        if (there && v.readyState >= 2) {
+          goesOn.current = true;
+          takeOver();
+          v.play().catch(() => {});
+        } else if (picture instanceof HTMLVideoElement) {
+          // The film isn't here yet, on a slow connection: the loop goes on
+          // instead, and the film takes over from it as it plays.
+          cancelAnimationFrame(raf);
+          c.follows = true;
+          picture.play().catch(() => {});
+          raf = requestAnimationFrame(chase);
+        }
+      };
+      raf = requestAnimationFrame(wait);
+      return;
+    }
     raf = requestAnimationFrame(chase);
   };
 
@@ -423,6 +435,8 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     }
     // Its film isn't up yet: the loop it came with goes back.
     if (k === 0 && carry.current) {
+      const { picture } = carry.current.lent;
+      if (STANDS_STILL && picture instanceof HTMLVideoElement) picture.pause();
       quiet();
       return { leave: dropCarry };
     }
