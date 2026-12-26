@@ -483,7 +483,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // strip is scrolled to (the mask's part of it), S0 where it was when it
   // opened. M: the mask's start in the arrival row. anchor: where the hand was
   // along the strip, so the mask moves as far as the hand does.
-  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, moving: false });
+  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, moving: false, opening: false });
 
   // Where a point along the strip sits in the arrival row: images shrink into
   // it, and the gaps between them stay GAP. stripAt is the way back.
@@ -577,7 +577,13 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     dragRef.current = null;
     pressRef.current = null;
     const S = scrollRef.current.pos;
-    Object.assign(o, { on: true, closing: false, e: 1, S, S0: S, M: rowAt(S), anchor: handAlong() });
+    Object.assign(o, { on: true, closing: false, e: 1, S, S0: S, M: rowAt(S), anchor: handAlong(), opening: true });
+    // Two fingers' moves come one after the other: opened on the first one's, the
+    // other's moved the mask, on a long project by more than an image.
+    requestAnimationFrame(() => {
+      o.anchor = handAlong();
+      o.opening = false;
+    });
     setOverview(true);
     setDragging(true);
     zoomOverview(0);
@@ -586,7 +592,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // The mask goes as far along the row as the hand does, and the counter follows it.
   const moveOverview = () => {
     const o = ovRef.current;
-    if (!o.on || o.closing) return;
+    if (!o.on || o.closing || o.opening) return;
     const L = layoutRef.current;
     const at = handAlong();
     o.M = clamp(o.M + (at - o.anchor), rowAt(0), rowAt(L.maxScroll));
