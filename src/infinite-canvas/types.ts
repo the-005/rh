@@ -1,5 +1,3 @@
-import type * as THREE from "three";
-
 export type MediaItem = {
   /** Full-size copy (3000px long side): the project page once it's settled. */
   url: string;
@@ -24,7 +22,6 @@ export type InfiniteCanvasProps = {
   showFps?: boolean;
   showControls?: boolean;
   showDebug?: boolean;
-  showTuning?: boolean;
   cameraFov?: number;
   cameraNear?: number;
   cameraFar?: number;
@@ -37,20 +34,4 @@ export type InfiniteCanvasProps = {
   onSplashReady?: () => void;
   /** The splash plane has left sight for good (scrolled away or behind the camera). */
   onSplashGone?: () => void;
-};
-
-export type ChunkData = {
-  key: string;
-  cx: number;
-  cy: number;
-  cz: number;
-};
-
-export type PlaneData = {
-  id: string;
-  position: THREE.Vector3;
-  scale: THREE.Vector3;
-  mediaIndex: number;
-  depthPhase: number;
-  chunkIndex: number;
 };

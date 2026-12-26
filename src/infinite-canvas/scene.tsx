@@ -27,10 +27,7 @@ import { previewsMayPlay } from "~/src/splash/hold";
 import { useIsTouchDevice } from "~/src/use-is-touch-device";
 import { clamp, lerp } from "~/src/utils";
 import {
-  ARRIVE_FULL,
-  ARRIVE_GONE,
-  CHUNK_FADE_MARGIN,
-  CHUNK_SIZE,
+  DEEPEST,
   FADE_IN_LATE_MS,
   FADE_IN_NEAR_MS,
   FADE_MS,
@@ -39,15 +36,14 @@ import {
   KEYBOARD_SPEED,
   MAX_VELOCITY,
   MOTION_FRAME_MS,
-  NEAR_FULL,
-  NEAR_GONE,
-  NEAR_PASS_MS,
   PACE_EASE_MS,
   PARALLAX_AMOUNT,
-  RENDER_DISTANCE,
   REST_LEAVE_MS,
   REST_SETTLE_MS,
   REST_SPEED,
+  SPLASH_FADES,
+  SPLASH_FAR,
+  SPLASH_NEAR,
   TOUCH_AXIS_LOCK_PX,
   TOUCH_CATCH_MS,
   TOUCH_DEPTH_MAX,
@@ -66,14 +62,10 @@ import {
   TOUCH_SMOOTH_MS,
   VELOCITY_DECAY,
   VELOCITY_LERP,
-  WHEEL_DEPTH_PER_PX,
-  WHEEL_SMOOTH_MS,
 } from "./constants";
 import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
 import styles from "./style.module.css";
-import { AS_BEFORE } from "./feel";
-import { AT_ONCE, COME, COMPOSED, KIND } from "./look";
-import { forgetPictures, type Hand, holdHand, pictureFor, pictureInstead, setScreenReach } from "./pictures";
+import { COME } from "./look";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
 import {
   getTexture,
@@ -87,25 +79,11 @@ import {
   wantSoon,
 } from "./texture-manager";
 import { askTilt, readTilt, startTilt } from "./tilt";
-import type { ChunkData, InfiniteCanvasProps, MediaItem, PlaneData } from "./types";
-import { drift, forgetLeftBehind, leaveBehind, pickUp, type Spaced, type SpacedState, spaceOut, UNSEEN } from "./spacing";
-import { tuning } from "./tuning";
-import {
-  clearPlaneCache,
-  generateChunkPlanesCached,
-  getChunkCyclePositions,
-  getChunkUpdateThrottleMs,
-  latticeOffsets,
-  latticeReach,
-  shouldThrottleUpdate,
-} from "./utils";
+import type { InfiniteCanvasProps, MediaItem } from "./types";
 import { galleryScale, galleryShown, onGalleryCovered } from "./view-shrink";
 import { type WheelFlow, wheelFlow } from "./wheel";
 
 const PLANE_GEOMETRY = new THREE.PlaneGeometry(1, 1);
-
-/** On trial: `?wheel=direct` moves through depth with the trackpad, not eased (WHEEL_DEPTH_PER_PX). */
-const WHEEL_DIRECT = new URLSearchParams(window.location.search).get("wheel") === "direct";
 
 /** Camera distance at which the flying hero plane parks — inside the fog-free
  *  zone and close enough that nothing meaningfully overlaps it. */
@@ -129,20 +107,12 @@ const LAND_FAR = 230;
 /** How far along the flight (and the camera with it) is at p of its time. */
 const flightEase = (p: number) => (p >= 1 ? 1 : 1 - 2 ** (-10 * p));
 
-/** Live positions/depths of mounted planes, for rest-time depth de-confliction. */
-type PlaneRegistry = Map<string, { x: number; y: number; z: number; o: number }>;
-
-/** The lattice's reach before 23 Dec: three cells each way, the last hidden. */
-const BEFORE_REACH = { x: RENDER_DISTANCE + CHUNK_FADE_MARGIN, y: RENDER_DISTANCE + CHUNK_FADE_MARGIN };
-const reachOf = (fov: number, size: { width: number; height: number }) =>
-  AS_BEFORE ? BEFORE_REACH : latticeReach(Math.tan((fov * Math.PI) / 360), size.width / size.height);
-/** Whether a cell is one of those in place; the last ring only fills up behind the scenes, as it was. */
-const inReach = (dx: number, dy: number, reach: { x: number; y: number }) =>
-  AS_BEFORE ? Math.max(Math.abs(dx), Math.abs(dy)) <= RENDER_DISTANCE : Math.abs(dx) <= reach.x && Math.abs(dy) <= reach.y;
+/** How strongly each mounted plane shows, for the first flight's rehearsal: it takes one nobody can see. */
+type PlaneRegistry = Map<string, number>;
 
 /** An image another one slides over is gone over about this long. */
-const MAKES_WAY_MS = KIND === "site" ? 30 : 100;
-/** On a screen this many pixels tall the 1000px copy (a phone's 512px) is too small for an image standing large. */
+const MAKES_WAY_MS = 100;
+/** On a screen this many pixels tall the 1000px copy (a phone's 600px) is too small for an image standing large. */
 const LARGE_FROM_PX = 1500;
 /** Going sideways and through depth slower than this, in units a millisecond, it's a pan. */
 const PANS_BELOW = 0.05;
@@ -150,7 +120,7 @@ const PANS_BELOW = 0.05;
 const PLACE_EVERY_MS = 60;
 /** A drag let go glides on for about its speed (a motion frame's) times this. */
 const GLIDES_ON = 1 / VELOCITY_LERP + 1 / (1 - VELOCITY_DECAY);
-/** An image's height, as the lattice's planes take theirs: one object each, so nothing redraws for it. */
+/** An image's size: one object each, so nothing redraws for it. */
 const sizes = new WeakMap<Run, THREE.Vector3>();
 const sizeOf = (run: Run) => {
   let size = sizes.get(run);
@@ -161,21 +131,8 @@ const sizeOf = (run: Run) => {
   }
   return size;
 };
-/** The unseen images are spaced out this often (spacing.ts)… */
-const SPACE_EVERY_MS = 66;
-/** …while the gallery moves, and this long after; then nothing changes any more until it moves again. */
-const SPACE_AFTER_MS = 1000;
 /** No frame for this long: the page was out of sight. */
 const AWAY_MS = 1000;
-/** The haze thins or thickens (spacing.ts) over about this long while the view is panned… */
-const HAZE_PAN_MS = 400;
-/** …more slowly while it scrolls, when images come out of it… */
-const HAZE_SCROLL_MS = 4000;
-/** …and quickly again as it comes to rest, slower than HAZE_STOP_PACE (units a millisecond) and slowing: hardly any
- *  come then, and that's the view the eye rests on. At rest it doesn't change. */
-const HAZE_STOP_MS = 250;
-const HAZE_STOP_PACE = 0.12;
-
 /** The pointer moved more than this between press and release: a pan, not a click. */
 const CLICK_SLOP_PX = 6;
 /** An image showing less than this can't be clicked, and the cursor doesn't offer it. */
@@ -183,16 +140,13 @@ const CLICK_MIN_STRENGTH = 0.05;
 /** The last touch stopped a gallery that was still gliding: that's what it was for, so its tap opens nothing (an iPhone list does the same). */
 let caughtGlide = false;
 
-/** How strongly an image shows against the page: its opacity, less what the fog takes. */
+/** How strongly an image shows against the page: by its opacity, which the fog is already in (MediaPlane). */
 function strengthOf(mesh: THREE.Object3D, camera: THREE.Camera) {
   const material = (mesh as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
   if (!material || Array.isArray(material) || !mesh.visible || !mesh.parent) return 0;
   const depth = camera.position.z - mesh.parent.position.z;
   if (depth >= (camera as THREE.PerspectiveCamera).far) return 0;
-  let top: THREE.Object3D = mesh;
-  while (top.parent) top = top.parent;
-  const fog = material.fog ? ((top as THREE.Scene).fog as THREE.Fog | null) : null;
-  return material.opacity * (1 - (fog ? THREE.MathUtils.smoothstep(depth, fog.near, fog.far) : 0));
+  return material.opacity;
 }
 
 function getMeshScreenRect(mesh: THREE.Mesh, camera: THREE.Camera) {
@@ -231,28 +185,12 @@ type KeyboardKeys = {
   down: boolean;
 };
 
-// Which images come toward you on scroll-up: those right of the screen's
-// middle, or above it when the window is taller than it's wide (the owner,
-// 7 Nov, for phones). The others go away.
-const comesCloser = (pos: { x: number; y: number }, cam: CameraGridState) =>
-  cam.portrait ? pos.y >= cam.camY : pos.x >= cam.camX;
-
-/** How strongly an image this close to the camera shows, going by at this speed (NEAR_GONE, NEAR_FULL) or coming from
- *  behind it (ARRIVE_GONE, ARRIVE_FULL). At rest (1) nothing hangs in between. */
-const nearStrength = (depth: number, rest: number, speed: number, arriving: boolean) => {
-  const size = tuning.depthFadeNear / NEAR_FULL;
-  const gone = size * (arriving ? ARRIVE_GONE : NEAR_GONE);
-  const full = arriving ? size * ARRIVE_FULL : Math.max(tuning.depthFadeNear, gone + speed * NEAR_PASS_MS);
-  const t = clamp((depth - gone) / (full - gone), 0, 1);
-  return lerp(t * t * (3 - 2 * t), t > 0.5 ? 1 : 0, rest);
-};
-
-/** Flying past the camera one of the composer's fades for at least this long. In scenes and families, where they're
- *  large by then, a sixteenth of a second looked like a flicker (the owner, 25 Dec). */
-const PASSES_MS = KIND === "site" ? NEAR_PASS_MS / 2 : 260;
+/** Flying past the camera an image fades for at least this long: they're large by then, and a sixteenth of a second
+ *  looked like a flicker (the owner, 25 Dec). */
+const PASSES_MS = 260;
 /** …and over at least this much depth: as a scroll sets off, its speed isn't known yet. */
-const PASSES_OVER = KIND === "site" ? 0 : 50;
-/** The same for one of the composer's, which has its own two depths: from `gone` it starts to show, at `whole` it's all there. */
+const PASSES_OVER = 50;
+/** How strongly an image this close to the camera shows, by its own two depths: from `gone` it starts to show, at `whole` it's all there. */
 const passing = (depth: number, gone: number, whole: number, rest: number, speed: number) => {
   // As the fog does, the stretch it goes in shortens as the gallery slows (composer.ts, throughFog).
   const nearest = (gone + whole) / 2;
@@ -271,20 +209,10 @@ const getTouchDistance = (touches: Touch[]) => {
 };
 
 type CameraGridState = {
-  cx: number;
-  cy: number;
-  cz: number;
-  camZ: number;
   camX: number;
   camY: number;
-  /** The window is taller than it's wide: the gallery splits top/bottom, not left/right. */
-  portrait: boolean;
   /** This frame's move through depth, applied to image depth offsets (not camera). */
   scrollDelta: number;
-  /** How far this frame moves in all, through depth and sideways. */
-  moved: number;
-  /** How many cells of the lattice are in place around the camera's, each way (latticeReach). */
-  reach: { x: number; y: number };
   /** The way it scrolls, or last did: down, as a visit starts. */
   down: boolean;
   /** How long this frame lasted, in milliseconds. */
@@ -293,8 +221,7 @@ type CameraGridState = {
   rest: number;
   /** Its speed through depth, eased, in units a millisecond. */
   pace: number;
-  /** Running sum of all scrollDelta values since session start. Used to sync
-   *  absoluteZOffset when a MediaPlane remounts after its chunk leaves/re-enters view. */
+  /** Running sum of all scrollDelta values since session start. */
   cumulativeScroll: number;
 };
 
@@ -307,82 +234,26 @@ function MediaPlane({
   position,
   scale,
   mediaPool,
-  mediaIndex,
-  depthPhase,
-  chunkIndex,
-  chunkCx,
-  chunkCy,
-  chunkCz,
   cameraGridRef,
   registryRef,
-  spacedRef,
   onMediaClick,
-  showLabel,
 }: {
-  /** The composer's image it draws (composer.ts), which has its place, depth and picture; without one it's the lattice's. */
-  run?: Run;
-  composer?: Composer | null;
+  /** The image it draws (composer.ts), which has its place, depth and picture. */
+  run: Run;
+  composer: Composer;
   position: THREE.Vector3;
   scale: THREE.Vector3;
   mediaPool: MediaItem[];
-  mediaIndex: number;
-  depthPhase: number;
-  chunkIndex: number;
-  chunkCx: number;
-  chunkCy: number;
-  chunkCz: number;
   cameraGridRef: React.RefObject<CameraGridState>;
   registryRef: React.RefObject<PlaneRegistry>;
-  spacedRef: React.RefObject<Map<string, Spaced>>;
   onMediaClick?: (item: MediaItem, rect: { x: number; y: number; width: number; height: number }) => void;
-  showLabel?: boolean;
 }) {
   const screenPixels = useThree((state) => state.size.height * state.viewport.dpr);
   const groupRef = React.useRef<THREE.Group>(null);
   const meshRef = React.useRef<THREE.Mesh>(null);
   const materialRef = React.useRef<THREE.MeshBasicMaterial>(null);
-  const labelRef = React.useRef<THREE.Sprite>(null);
 
-  const labelTexture = React.useMemo(() => {
-    if (!showLabel) return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = 192;
-    canvas.height = 48;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.fillStyle = "rgba(220,60,0,0.85)";
-    ctx.roundRect(2, 2, 188, 44, 6);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 22px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`${chunkCx},${chunkCy},${chunkCz} #${chunkIndex}`, 96, 24);
-    return new THREE.CanvasTexture(canvas);
-  }, [showLabel, chunkCx, chunkCy, chunkIndex]);
-
-  React.useEffect(
-    () => () => {
-      labelTexture?.dispose();
-    },
-    [labelTexture]
-  );
-  const regKey = placed ? placed.key : `${chunkCx},${chunkCy},${chunkCz},${chunkIndex}`;
-  // Where it starts: where it was left, if the view has been here before
-  // (spacing.ts), else its own depth, moved on by all the scroll so far.
-  const [born] = React.useState(() => {
-    const none = { turns: new Map(), seen: new Map(), unseenIn: null, pastHalf: false };
-    if (placed) return { absoluteZOffset: placed.depth, ...none, cycle: 0, place: { x: placed.x, y: placed.y } };
-    const cam = cameraGridRef.current;
-    const first = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, 0)[chunkIndex];
-    const absoluteZOffset = depthPhase + cam.cumulativeScroll * (comesCloser(first, cam) ? 1 : -1);
-    const back = AS_BEFORE ? undefined : pickUp(regKey, cam.cumulativeScroll, (place) => comesCloser(place, cam));
-    const cycle = Math.floor((back?.absoluteZOffset ?? absoluteZOffset) / tuning.depthFadeEnd);
-    // Its place in that cycle; until 23 Dec it came back at its first one's.
-    const place = AS_BEFORE ? first : getChunkCyclePositions(chunkCx, chunkCy, chunkCz, cycle)[chunkIndex];
-    return { absoluteZOffset, ...none, ...back, cycle, place };
-  });
-  const initialCycle = born.cycle;
+  const regKey = placed.key;
   React.useEffect(() => {
     const registry = registryRef.current;
     return () => {
@@ -393,23 +264,14 @@ function MediaPlane({
   const localState = React.useRef({
     opacity: 0,
     ready: false,
-    absoluteZOffset: born.absoluteZOffset,
-    lastCycle: initialCycle,
-    // For the spacing while it's out of sight (spacing.ts).
-    turns: born.turns as Map<number, number>,
-    seen: born.seen as SpacedState["seen"],
-    owed: 0,
-    gain: 0,
-    unseenIn: born.unseenIn as number | null,
-    pastHalf: born.pastHalf,
+    /** How deep it is, and where, as last drawn: on its way to and from a project that's its place in the gallery. */
+    depth: placed.depth,
+    x: placed.x,
+    y: placed.y,
     /** The media item whose texture has finished loading. */
     readyFor: null as MediaItem | null,
     /** Since its picture came, if it had to wait for it, in milliseconds; past FADE_IN_LATE_MS it no longer matters. */
     since: Number.POSITIVE_INFINITY,
-    /** The depth cycle whose picture was last asked for ahead of time. */
-    askedFor: initialCycle,
-    /** Close to the camera, it came from behind it (nearStrength). */
-    arrives: false,
     /** With a way to come in (come.ts): what the camera's side leaves of it, how far it has come to the cursor (hover) and
      *  back from a project (lit), and its size by its own (the composer's). */
     near: 0,
@@ -417,43 +279,18 @@ function MediaPlane({
     lit: 1,
     shows: 0,
     grown: 1,
-    cycleX: born.place.x,
-    cycleY: born.place.y,
   });
 
-  // Its pictures, one per depth cycle, given so no two on screen are the same (pictures.ts).
-  const [hand] = React.useState<Hand>(() => ({
-    key: regKey,
-    state: localState.current,
-    now: -1,
-    next: null,
-    away: () => comesCloser({ x: localState.current.cycleX, y: localState.current.cycleY }, cameraGridRef.current),
-  }));
-  const pictureIn = (cycle: number) => {
-    const own = (((mediaIndex + cycle) % mediaPool.length) + mediaPool.length) % mediaPool.length;
-    if (AS_BEFORE) return own;
-    const state = localState.current;
-    const place = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, cycle)[chunkIndex];
-    return pictureFor(hand, cycle, own, mediaPool.length, place, state.absoluteZOffset - cycle * tuning.depthFadeEnd, (i) =>
-      isLoaded(mediaPool[i])
-    );
-  };
-  const [picture, setPicture] = React.useState(() => {
-    if (placed) return placed.picture;
-    hand.now = pictureIn(initialCycle);
-    holdHand(hand);
-    return hand.now;
-  });
-  React.useEffect(() => (placed ? undefined : holdHand(hand)), [hand, placed]);
-  // A project closed on a different image than it opened on leaves that image
-  // on this plane until the plane's next depth cycle.
-  const [override, setOverride] = React.useState(() => getMediaOverride(regKey, initialCycle));
+  // The picture it was placed with: given another (composer.ts, standIns) it's a new plane.
+  const [picture] = React.useState(placed.picture);
+  // A project closed on a different image than it opened on leaves that image on this plane.
+  const [override, setOverride] = React.useState(() => getMediaOverride(regKey));
   const media = override ?? mediaPool[picture];
   // Standing large it takes a larger copy, where the screen has the pixels for
   // it, as soon as that's there; until then the usual one. (It waited for it at
   // first, and came up late and pale.)
   const sharpRef = React.useRef<THREE.Texture | null>(null);
-  const sharper = TAKES_LARGE && !override && placed?.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
+  const sharper = TAKES_LARGE && !override && placed.size === "large" && screenPixels > LARGE_FROM_PX ? media : null;
   React.useEffect(() => {
     if (!sharper) return;
     const large = largeOf(sharper);
@@ -466,59 +303,6 @@ function MediaPlane({
       letGo();
     };
   }, [sharper]);
-
-  // Lent to the spacing (spacing.ts), which moves it in depth while nobody can see it.
-  React.useEffect(() => {
-    if (placed) return;
-    const spaced = spacedRef.current;
-    const state = localState.current;
-    const places = new Map<number, { x: number; y: number }>();
-    spaced.set(regKey, {
-      state,
-      cx: chunkCx,
-      cy: chunkCy,
-      height: scale.y,
-      aspect: (cycle) => {
-        const { width, height } = mediaPool[hand.next?.cycle === cycle ? hand.next.picture : hand.now];
-        return width && height ? width / height : 1;
-      },
-      ready: (cycle) =>
-        (hand.next?.cycle === cycle || cycle === state.lastCycle) &&
-        isLoaded(mediaPool[cycle === state.lastCycle ? hand.now : (hand.next?.picture ?? hand.now)]),
-      place: (cycle) => {
-        let place = places.get(cycle);
-        if (!place) {
-          if (places.size > 4) places.clear();
-          place = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, cycle)[chunkIndex];
-          places.set(cycle, place);
-        }
-        return place;
-      },
-      soon: (next) => {
-        const cycle = state.lastCycle + (next ? 1 : 0);
-        // Its next picture isn't given yet, or a closed project's image is on it.
-        if ((next && hand.next?.cycle !== cycle) || getMediaOverride(regKey, cycle)) return;
-        const has = next && hand.next ? hand.next.picture : hand.now;
-        const place = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, cycle)[chunkIndex];
-        const depth = state.absoluteZOffset - cycle * tuning.depthFadeEnd;
-        const instead = pictureInstead(hand, cycle, has, mediaPool.length, place, depth, (i) => isLoaded(mediaPool[i]));
-        if (instead === null) return;
-        getTexture(mediaPool[instead]);
-        wantSoon(mediaPool[instead]);
-        if (next && hand.next) hand.next.picture = instead;
-        else {
-          hand.now = instead;
-          setPicture(instead);
-        }
-      },
-    });
-    return () => {
-      spaced.delete(regKey);
-      const { absoluteZOffset, cycleX, cycleY } = state;
-      const cam = cameraGridRef.current;
-      leaveBehind(regKey, { ...state, absoluteZOffset }, cam.cumulativeScroll, comesCloser({ x: cycleX, y: cycleY }, cam));
-    };
-  }, [placed, regKey, spacedRef, cameraGridRef, chunkCx, chunkCy, chunkCz, chunkIndex, hand, mediaPool, scale]);
 
   const [texture, setTexture] = React.useState<THREE.Texture | null>(null);
   const [isReady, setIsReady] = React.useState(false);
@@ -533,85 +317,23 @@ function MediaPlane({
     to: { x: number; y: number; z: number; h: number; o: number };
   } | null>(null);
 
-  // This frame's scroll, applied to the image's depth. The gallery splits
-  // through the middle of the screen: on scroll-up the images on one side zoom
-  // in and the others zoom out (comesCloser) — re-evaluated against the camera
-  // every frame (intentional feature: planes flip direction when the camera
-  // pans past them, or the window turns).
-  const advance = () => {
-    const state = localState.current;
-    // The composer moves its own, once and for all (SceneController).
-    if (placed) {
-      state.absoluteZOffset = placed.depth;
-      // Two that rest one over the other drift apart (composer.ts, parts).
-      state.cycleX = placed.x;
-      state.cycleY = placed.y;
-      return;
-    }
-    const cam = cameraGridRef.current;
-    if (Math.abs(cam.scrollDelta) > 0.00001)
-      state.absoluteZOffset += cam.scrollDelta * (comesCloser({ x: state.cycleX, y: state.cycleY }, cam) ? 1 : -1);
-    if (!AS_BEFORE && cam.moved > 0.00001) state.absoluteZOffset += drift(state, cam.moved, cam.frameMs);
-
-    // Snap opacity to 0 and swap image whenever the plane crosses a depth cycle boundary.
-    // Also relocate to a new random position within the chunk — deterministic per cycle
-    // so scrolling back restores the exact same position (reversibility preserved).
-    const newCycle = Math.floor(state.absoluteZOffset / tuning.depthFadeEnd);
-    if (newCycle !== state.lastCycle) {
-      state.lastCycle = newCycle;
-      state.opacity = 0;
-      hand.now = pictureIn(newCycle);
-      hand.next = null;
-      setPicture(hand.now);
-      const pos = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, newCycle)[chunkIndex];
-      state.cycleX = pos.x;
-      state.cycleY = pos.y;
-    }
-  };
-
-  // How deep it is: a lattice image goes round, a composed one goes on past the fog, or behind the camera.
-  const depthNow = () => {
-    const { absoluteZOffset } = localState.current;
-    if (placed) return absoluteZOffset;
-    return ((absoluteZOffset % tuning.depthFadeEnd) + tuning.depthFadeEnd) % tuning.depthFadeEnd;
-  };
-
   useFrame((_state) => {
     const material = materialRef.current;
     const mesh = meshRef.current;
     const state = localState.current;
 
     let heroTw = getHeroTween(regKey);
-    // Its depth moves with the scroll whether or not its picture has arrived
-    // (23 Dec). It used to wait for the picture first: coming round to the
-    // camera with one that hadn't loaded, an image stopped there, unseen, and
-    // while a visitor scrolled during loading they piled up (23 to 51 of them).
-    // The pictures came in while the gallery rested, and the next scroll let
-    // them all go together (the owner: "if you are stationary for some seconds,
-    // when you start scrolling again a bundle of them appear all at once").
-    if (!AS_BEFORE && !heroTw) {
-      advance();
-      const depth = depthNow();
-      // Out of sight and going away, it comes round to the camera next, with
-      // its next picture: asked for now, about a second ahead at full speed.
-      // By the way it last scrolled, not only while it does: at the first move
-      // of a visit seventy asked at once, and their arrivals held up a phone's
-      // first swipe for 50 to 100ms. Asked for at rest, they trickle in.
-      const cam = cameraGridRef.current;
-      const away = comesCloser({ x: state.cycleX, y: state.cycleY }, cam) === cam.down;
-      if (!placed && depth > UNSEEN && away && state.askedFor !== state.lastCycle + 1) {
-        state.askedFor = state.lastCycle + 1;
-        const place = getChunkCyclePositions(chunkCx, chunkCy, chunkCz, state.askedFor)[chunkIndex];
-        hand.next = { cycle: state.askedFor, picture: pictureIn(state.askedFor), x: place.x, y: place.y };
-        const next = mediaPool[hand.next.picture];
-        getTexture(next);
-        if (cam.scrollDelta) wantSoon(next);
-      }
-      // Nothing drawn yet: others needn't keep clear of it (the registry below).
-      if (!mesh) registryRef.current.set(regKey, { x: state.cycleX, y: state.cycleY, z: depth, o: 0 });
+    // The composer moves it, whether or not its picture has arrived (SceneController).
+    if (!heroTw) {
+      state.depth = placed.depth;
+      // Two that rest one over the other drift apart (composer.ts, parts).
+      state.x = placed.x;
+      state.y = placed.y;
+      // Nothing drawn yet.
+      if (!mesh) registryRef.current.set(regKey, 0);
     }
 
-    const wanted = getMediaOverride(regKey, state.lastCycle);
+    const wanted = getMediaOverride(regKey);
     if (wanted !== override) setOverride(wanted);
     // Still waiting for its image while on screen (near enough, in front of
     // the fog, within the view), or carrying a closing project's image: its
@@ -620,15 +342,11 @@ function MediaPlane({
     if (state.readyFor !== media) {
       const cam = cameraGridRef.current;
       const camera = _state.camera as THREE.PerspectiveCamera;
-      const z = depthNow();
-      const reach = z * Math.tan((camera.fov * Math.PI) / 360) + (placed ? Math.max(placed.width, placed.height) / 2 : tuning.maxSize);
-      const near =
-        (placed !== undefined || inReach(chunkCx - cam.cx, chunkCy - cam.cy, cam.reach)) &&
-        z < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY);
-      const onScreen =
-        near && Math.abs(state.cycleX - cam.camX) < reach * camera.aspect && Math.abs(state.cycleY - cam.camY) < reach;
+      const reach = state.depth * Math.tan((camera.fov * Math.PI) / 360) + Math.max(placed.width, placed.height) / 2;
+      const near = state.depth < ((_state.scene.fog as THREE.Fog | null)?.far ?? Number.POSITIVE_INFINITY);
+      const onScreen = near && Math.abs(state.x - cam.camX) < reach * camera.aspect && Math.abs(state.y - cam.camY) < reach;
       if (wanted || onScreen) wantNow(media);
-      else if (near && !AS_BEFORE) wantSoon(media);
+      else if (near) wantSoon(media);
     }
     if (sharper && !sharpRef.current && state.readyFor === media) wantSoon(largeOf(sharper));
     if (sharpRef.current && material && !heroTw && material.map === texture && state.readyFor === media) material.map = sharpRef.current;
@@ -667,35 +385,29 @@ function MediaPlane({
       if (!run || run.mode !== heroTw.mode) {
         // As the click on it does.
         if (isRehearsing()) getMeshScreenRect(mesh, _state.camera);
-        let zOff = depthNow();
         const homeward = heroTw.mode === "out" && !isRehearsing();
         if (homeward) {
-          let at = clamp(zOff, LAND_NEAR, LAND_FAR);
-          // The composer's keeps its depth there, and lands clear of the others.
-          if (placed && composer) {
-            const cam = _state.camera as THREE.PerspectiveCamera;
-            const halfY = Math.tan((cam.fov * Math.PI) / 360);
-            const halfX = (halfY * _state.size.width) / _state.size.height;
-            at = composer.landing(placed, Math.max(at, placed.whole), { x: placed.x, y: placed.y, halfX, halfY });
-            placed.depth = at;
-            if (COME) {
-              placed.come = 1;
-              state.grown = 1;
-            }
+          // It keeps its depth there, and lands clear of the others.
+          const cam = _state.camera as THREE.PerspectiveCamera;
+          const halfY = Math.tan((cam.fov * Math.PI) / 360);
+          const halfX = (halfY * _state.size.width) / _state.size.height;
+          const wish = Math.max(clamp(state.depth, LAND_NEAR, LAND_FAR), placed.whole);
+          state.depth = placed.depth = composer.landing(placed, wish, { x: placed.x, y: placed.y, halfX, halfY });
+          if (COME) {
+            placed.come = 1;
+            state.grown = 1;
           }
-          state.absoluteZOffset += at - zOff;
-          zOff = at;
         }
         const slot = slotNow();
         // Turned back before it landed (Escape mid-flight): from as strong as it is.
         if (heroTw.mode === "out" && mesh.visible && !heroTw.handed) slot.o = state.opacity;
-        // The canvas slot this plane belongs to. cycleX/cycleY and the depth
-        // offset stop updating the moment this branch takes over, so they still
-        // hold the position the plane had when it was clicked — that is home.
+        // The canvas slot this plane belongs to. Its place and depth stop
+        // updating the moment this branch takes over, so they still hold the
+        // position the plane had when it was clicked — that is home.
         const home = {
-          x: state.cycleX,
-          y: state.cycleY,
-          z: INITIAL_CAMERA_Z - zOff,
+          x: state.x,
+          y: state.y,
+          z: INITIAL_CAMERA_Z - state.depth,
           h: homeward && COME ? scale.y : (run?.from.h ?? mesh.scale.y),
           o: homeward ? 1 : (run?.from.o ?? material.opacity),
         };
@@ -755,8 +467,7 @@ function MediaPlane({
       state.opacity = hidden || isRehearsing() ? 0 : run.mode === "out" ? lerp(run.from.o, run.to.o, e) : lerp(run.from.o, 1, Math.min(1, p * 2.5));
       material.opacity = state.opacity;
       mesh.visible = !hidden;
-      if (labelRef.current) labelRef.current.visible = false;
-      registryRef.current.set(regKey, { x: run.to.x, y: run.to.y, z: 0, o: 0 });
+      registryRef.current.set(regKey, 0);
 
       if (p >= 1 && !heroTw.done) {
         heroTw.done = true;
@@ -767,56 +478,29 @@ function MediaPlane({
     if (heroRunRef.current) heroRunRef.current = null;
     if (mesh.renderOrder !== 0) mesh.renderOrder = 0;
 
-    // zOffset is the image's depth from the camera within [0, DEPTH_FADE_END).
-    if (AS_BEFORE) advance();
-    const { scrollDelta } = cameraGridRef.current;
-    const { depthFadeEnd, depthFadeStart, depthFadeNear } = tuning;
-    const zOffset = depthNow();
-
-    const effectiveZ = INITIAL_CAMERA_Z - zOffset;
+    const { depth } = state;
     const group = groupRef.current;
-    if (group) {
-      group.position.x = state.cycleX;
-      group.position.y = state.cycleY;
-      group.position.z = effectiveZ;
-    }
+    if (group) group.position.set(state.x, state.y, INITIAL_CAMERA_Z - depth);
 
     const cam = cameraGridRef.current;
-    const absDepth = zOffset;
-
-    if (zOffset > depthFadeEnd + 50 || zOffset <= 0) {
+    if (depth > DEEPEST || depth <= 0) {
       state.opacity = 0;
       material.opacity = 0;
       material.depthWrite = false;
       mesh.visible = false;
-      registryRef.current.set(regKey, { x: state.cycleX, y: state.cycleY, z: zOffset, o: 0 });
+      registryRef.current.set(regKey, 0);
       return;
     }
 
-    const gridFade = placed || inReach(chunkCx - cam.cx, chunkCy - cam.cy, cam.reach) ? 1 : 0;
-
-    // The composer's fade in the fog, and come into focus as the gallery rests.
-    const farFade = placed
-      ? Math.sqrt(lerp(throughFog(absDepth, cam.pace), absDepth < FOCUS ? 1 : 0, cam.rest))
-      : absDepth <= depthFadeStart
-        ? 1
-        : Math.max(0, 1 - (absDepth - depthFadeStart) / Math.max(depthFadeEnd - depthFadeStart, 0.0001));
-    // Close to the camera it keeps the way it came there until it's clear of it.
-    // By the way it goes now, one that a pan took across the middle, or that
-    // turned back with the scroll, came up on the spot or was gone, half a window tall.
-    if (absDepth >= ARRIVE_FULL) state.arrives = false;
-    else if (absDepth <= NEAR_GONE) state.arrives = true;
-    const nearFade = placed
-      ? passing(absDepth, placed.gone, placed.whole, cam.rest, cam.pace)
-      : AS_BEFORE
-        ? Math.min(1, absDepth / depthFadeNear) ** 2
-        : nearStrength(absDepth, cam.rest, cam.pace, state.arrives);
+    // They fade in the fog, and come into focus as the gallery rests.
+    const farFade = Math.sqrt(lerp(throughFog(depth, cam.pace), depth < FOCUS ? 1 : 0, cam.rest));
+    const nearFade = passing(depth, placed.gone, placed.whole, cam.rest, cam.pace);
     // One that had to wait for its picture comes up slowly.
-    const late = AS_BEFORE ? 1 : Math.min(1, state.since / FADE_IN_LATE_MS);
+    const late = Math.min(1, state.since / FADE_IN_LATE_MS);
     if (late < 1) state.since += cam.frameMs;
-    const byDepth = Math.min(gridFade, nearFade * farFade * farFade) * late * late * (3 - 2 * late);
-    // The composer's step back where another slides over them, and stay out for a pass they missed (composer.ts).
-    const naturalTarget = !placed || !composer ? byDepth : placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
+    const byDepth = nearFade * farFade * farFade * late * late * (3 - 2 * late);
+    // They step back where another slides over them, and stay out for a pass they missed (composer.ts).
+    const naturalTarget = placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -824,23 +508,23 @@ function MediaPlane({
     const hidden = isPlaneHidden(regKey);
     if (hidden) state.opacity = 0;
 
-    const hovered = hoveredImage !== null && hoveredImage === mesh && (!placed || placed.here);
+    const hovered = hoveredImage !== null && hoveredImage === mesh && placed.here;
     const target =
       hidden || isDimmedPlane(regKey)
         ? 0
         : hovered
-          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * (AS_BEFORE ? 1 : nearFade)
+          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * nearFade
           : naturalTarget;
     if (isPlaneOpening(regKey)) {
       // As it is, until it flies.
-    } else if (COME && placed && composer) {
+    } else if (COME) {
       // How it comes into sight follows its depth (come.ts, composer.ts). The rest as below: past the camera with its
       // depth, to full strength under the cursor, out of sight while a project is open.
       const ease = (over: number) => 1 - Math.exp(-cam.frameMs / over);
       state.near = lerp(
         state.near,
         nearFade,
-        ease(nearFade > state.near && absDepth < 1.6 * placed.whole ? FADE_IN_NEAR_MS : FADE_MS)
+        ease(nearFade > state.near && depth < 1.6 * placed.whole ? FADE_IN_NEAR_MS : FADE_MS)
       );
       if (cam.rest <= 0.5) state.near = Math.min(state.near, nearFade);
       const dark = hidden || isDimmedPlane(regKey);
@@ -853,30 +537,25 @@ function MediaPlane({
         state.grown = size;
       }
       state.opacity = state.shows * state.lit;
-    } else if (AS_BEFORE) {
-      state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, 0.1);
     } else {
-      const fromCamera = target > state.opacity && absDepth < (placed ? 1.6 * placed.whole : 2 * ARRIVE_FULL) && !hovered;
+      const fromCamera = target > state.opacity && depth < 1.6 * placed.whole && !hovered;
       const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
       state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
       // Making way for one that slides over it, it goes at once.
-      if (placed && placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
+      if (placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
       // Passing the camera it goes with its depth, not after it: late, it was
       // still there, and huge. The one under the cursor too (the owner, 24 Dec):
       // kept at full strength, it swelled over most of the window.
-      if (placed && KIND !== "site") state.opacity = Math.min(state.opacity, cam.rest > 0.5 ? 1 : nearFade);
-      else if (absDepth < (placed ? placed.whole : depthFadeNear))
-        state.opacity = Math.min(state.opacity, Math.max(nearFade, state.opacity * Math.exp(-cam.frameMs / FADE_MS)));
+      state.opacity = Math.min(state.opacity, cam.rest > 0.5 ? 1 : nearFade);
     }
 
     // They come into sight one after another.
-    if (placed && composer && !COME && !hidden && !isDimmedPlane(regKey))
+    if (!COME && !hidden && !isDimmedPlane(regKey))
       state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
     mesh.visible = isVisible;
-    if (labelRef.current) labelRef.current.visible = isVisible;
 
     // A video with a preview plays it (previews.ts): the nearest, most visible
     // few do; a closed project's image (an override) keeps the still, which the
@@ -897,30 +576,10 @@ function MediaPlane({
     }
 
     // Shrinking away as the index opens, or growing back (view-shrink.ts).
-    const viewScale = galleryScale(regKey, zOffset) * state.grown;
+    const viewScale = galleryScale(regKey, depth) * state.grown;
     mesh.scale.set(displayScale.x * viewScale, displayScale.y * viewScale, 1);
 
-    // Depth de-confliction. Camera-relative direction flips mean two nearby
-    // planes can drift to identical depths and then move in lockstep — welded
-    // on screen with no parallax separation. While the canvas is at rest, ease
-    // any visible same-depth XY-overlapping pair apart in depth.
-    const registry = registryRef.current;
-    registry.set(regKey, { x: state.cycleX, y: state.cycleY, z: zOffset, o: state.opacity });
-    // The composer's never lie over each other, and stay where they are.
-    if (!placed && Math.abs(scrollDelta) < 0.01 && state.opacity > 0.05) {
-      for (const [k, q] of registry) {
-        if (k === regKey || q.o <= 0.05) continue;
-        if (Math.abs(q.x - state.cycleX) > 60 || Math.abs(q.y - state.cycleY) > 60) continue;
-        let dz = zOffset - q.z;
-        dz -= Math.round(dz / depthFadeEnd) * depthFadeEnd;
-        if (Math.abs(dz) < 50) {
-          // Push away from the neighbor; ties broken by key so both planes
-          // don't chase each other in the same direction.
-          state.absoluteZOffset += (dz !== 0 ? Math.sign(dz) : regKey > k ? 1 : -1) * 0.6;
-          break;
-        }
-      }
-    }
+    registryRef.current.set(regKey, state.opacity);
   });
 
   const displayScale = React.useMemo(() => {
@@ -977,11 +636,10 @@ function MediaPlane({
         scale={displayScale}
         visible={false}
         geometry={PLANE_GEOMETRY}
-        // What the canvas's cursor looks for (imageUnder).
+        // What the canvas's cursor looks for (imageUnder), and the image under it (composer.ts, look).
         userData={{ clickable: true, run: placed }}
         onClick={(e) => {
           const mesh = meshRef.current;
-          const mat = materialRef.current;
           // One image at a time: a double click, or a second image clicked in
           // the moment before the page is up, opened that one as well.
           if (!mesh || !onMediaClick || !galleryShown() || isCanvasFrozen()) return;
@@ -991,21 +649,16 @@ function MediaPlane({
           // (asked of the screen too: Safari calls a tap's click a mouse's).
           const { pointerType } = e.nativeEvent as unknown as PointerEvent;
           const touched = pointerType === "touch" || window.matchMedia("(pointer: coarse)").matches;
-          if (!AS_BEFORE && !touched && e.delta > CLICK_SLOP_PX) return;
+          if (!touched && e.delta > CLICK_SLOP_PX) return;
           if (touched && caughtGlide) return;
           // Nor can an image nobody sees be clicked: lost in the fog it still lay
           // under the pointer, and one click in nine on empty white opened one.
-          if (!AS_BEFORE && strengthOf(mesh, e.camera) < CLICK_MIN_STRENGTH) return;
+          if (strengthOf(mesh, e.camera) < CLICK_MIN_STRENGTH) return;
 
           // depthTest is off, so the visually topmost image may not be the closest in 3D.
-          // Yield to any intersected mesh with meaningfully higher opacity (more visible).
-          const visible = (object: THREE.Object3D) => {
-            if (!AS_BEFORE) return strengthOf(object, e.camera);
-            const m = (object as THREE.Mesh).material;
-            return Array.isArray(m) ? 0 : ((m as THREE.MeshBasicMaterial).opacity ?? 0);
-          };
-          const mine = AS_BEFORE ? (mat?.opacity ?? 0) : visible(mesh);
-          const shouldDefer = e.intersections.some((hit) => hit.object !== mesh && visible(hit.object) > mine + 0.05);
+          // Yield to any intersected mesh that shows meaningfully more.
+          const mine = strengthOf(mesh, e.camera);
+          const shouldDefer = e.intersections.some((hit) => hit.object !== mesh && strengthOf(hit.object, e.camera) > mine + 0.05);
           if (shouldDefer) return;
 
           e.stopPropagation();
@@ -1013,14 +666,9 @@ function MediaPlane({
           onMediaClick(media, getMeshScreenRect(mesh, e.camera));
         }}
       >
-        {/* The composer's images fade in the fog by their opacity (farFade), so they can come into focus at rest. */}
-        <meshBasicMaterial ref={materialRef} transparent opacity={0} side={THREE.DoubleSide} depthTest={false} fog={!placed} />
+        {/* They fade in the fog by their opacity (farFade), so they can come into focus at rest. */}
+        <meshBasicMaterial ref={materialRef} transparent opacity={0} side={THREE.DoubleSide} depthTest={false} fog={false} />
       </mesh>
-      {showLabel && labelTexture && (
-        <sprite ref={labelRef} visible={false} position={[0, displayScale.y / 2 + 3, 0]} scale={[12, 3, 1]}>
-          <spriteMaterial map={labelTexture} transparent depthTest={false} />
-        </sprite>
-      )}
     </group>
   );
 }
@@ -1061,9 +709,9 @@ function SplashPlane({
   const localState = React.useRef({
     opacity: 0,
     absoluteZOffset: initialAbsoluteZ,
-    // The depth cycle it starts in. Leaving it means it has faded out past the
-    // far end or passed behind the camera — where a MediaPlane wraps round.
-    cycle: Math.floor(initialAbsoluteZ / tuning.depthFadeEnd),
+    // The stretch of depth it starts in. Leaving it means it has faded out past
+    // the far end or passed behind the camera.
+    cycle: Math.floor(initialAbsoluteZ / SPLASH_FAR),
     gone: false,
   });
 
@@ -1108,12 +756,9 @@ function SplashPlane({
     const { scrollDelta } = cameraGridRef.current;
     state.absoluteZOffset += scrollDelta;
 
-    const { depthFadeEnd, depthFadeStart } = tuning;
-
-    // The splash is seen once. A MediaPlane wraps round its depth cycle and
-    // comes back; the moment this one would — scrolled out past the far fade,
-    // or back behind the camera — it retires instead, and the parent unmounts it.
-    if (Math.floor(state.absoluteZOffset / depthFadeEnd) !== state.cycle) {
+    // The splash is seen once: scrolled out past the far fade, or back behind
+    // the camera, it retires, and the parent unmounts it.
+    if (Math.floor(state.absoluteZOffset / SPLASH_FAR) !== state.cycle) {
       state.gone = true;
       state.opacity = 0;
       material.opacity = 0;
@@ -1121,18 +766,18 @@ function SplashPlane({
       onGone?.();
       return;
     }
-    // The splash starts at cover size, which may sit inside the global near-fade
-    // band — clamp the fade-in end below startZOffset so it spawns fully opaque.
-    const depthFadeNear = Math.min(tuning.depthFadeNear, startZOffset * 0.8);
-    const zOffset = ((state.absoluteZOffset % depthFadeEnd) + depthFadeEnd) % depthFadeEnd;
+    // The splash starts at cover size, which may sit inside the near fade: that
+    // ends below startZOffset, so it's fully there from the start.
+    const nearFull = Math.min(SPLASH_NEAR, startZOffset * 0.8);
+    const zOffset = ((state.absoluteZOffset % SPLASH_FAR) + SPLASH_FAR) % SPLASH_FAR;
     mesh.position.z = INITIAL_CAMERA_Z - zOffset;
 
     const depthFade =
-      zOffset <= depthFadeNear
-        ? zOffset / depthFadeNear
-        : zOffset <= depthFadeStart
+      zOffset <= nearFull
+        ? zOffset / nearFull
+        : zOffset <= SPLASH_FADES
           ? 1
-          : Math.max(0, 1 - (zOffset - depthFadeStart) / Math.max(depthFadeEnd - depthFadeStart, 0.0001));
+          : Math.max(0, 1 - (zOffset - SPLASH_FADES) / (SPLASH_FAR - SPLASH_FADES));
 
     // The splash frame dims with everything else during a project transition —
     // it isn't a MediaPlane, so it doesn't go through the dim system.
@@ -1163,8 +808,7 @@ function SplashPlane({
 /** Keeps horizontal world coverage from collapsing on narrow/portrait viewports.
  *  At aspect ≥ 1 the vertical FOV is the configured base; below 1 it widens so the
  *  horizontal FOV matches a square viewport's (capped at 95° to limit distortion).
- *  Without this, a tall window can fit less than one lattice lane of images in x,
- *  which renders the scatter as a single vertical column. */
+ *  Without this, a tall window holds little more than one column of images. */
 function AdaptiveFov({ baseFov }: { baseFov: number }) {
   const { camera, size } = useThree();
 
@@ -1213,129 +857,6 @@ function KeepsUp({ onSlow }: { onSlow: () => void }) {
   return null;
 }
 
-function ChunkLabel({ cx, cy }: { cx: number; cy: number }) {
-  const texture = React.useMemo(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 256;
-    canvas.height = 64;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.fillStyle = "rgba(0,100,255,0.75)";
-    ctx.roundRect(4, 4, 248, 56, 8);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 28px monospace";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`${cx},${cy}`, 128, 32);
-    return new THREE.CanvasTexture(canvas);
-  }, [cx, cy]);
-
-  React.useEffect(
-    () => () => {
-      texture?.dispose();
-    },
-    [texture]
-  );
-
-  if (!texture) return null;
-
-  const lx = cx * CHUNK_SIZE + CHUNK_SIZE / 2;
-  const ly = cy * CHUNK_SIZE + CHUNK_SIZE / 2;
-  const lz = INITIAL_CAMERA_Z - 150;
-
-  return (
-    <group>
-      <sprite position={[lx, ly, lz]} scale={[24, 6, 1]}>
-        <spriteMaterial map={texture} transparent depthTest={false} />
-      </sprite>
-      <mesh position={[lx, ly, lz]}>
-        <planeGeometry args={[CHUNK_SIZE, CHUNK_SIZE]} />
-        <meshBasicMaterial color="#0055ff" wireframe transparent opacity={0.15} depthTest={false} />
-      </mesh>
-    </group>
-  );
-}
-
-function Chunk({
-  cx,
-  cy,
-  cz,
-  media,
-  cameraGridRef,
-  registryRef,
-  spacedRef,
-  onMediaClick,
-  showLabel,
-}: {
-  cx: number;
-  cy: number;
-  cz: number;
-  media: MediaItem[];
-  cameraGridRef: React.RefObject<CameraGridState>;
-  registryRef: React.RefObject<PlaneRegistry>;
-  spacedRef: React.RefObject<Map<string, Spaced>>;
-  onMediaClick?: (item: MediaItem, rect: { x: number; y: number; width: number; height: number }) => void;
-  showLabel?: boolean;
-}) {
-  const [planes, setPlanes] = React.useState<PlaneData[] | null>(null);
-
-  React.useEffect(() => {
-    let canceled = false;
-    const run = () => !canceled && setPlanes(generateChunkPlanesCached(cx, cy, cz));
-
-    if (typeof requestIdleCallback !== "undefined") {
-      const id = requestIdleCallback(run, { timeout: 100 });
-      return () => {
-        canceled = true;
-        cancelIdleCallback(id);
-      };
-    }
-
-    const id = setTimeout(run, 0);
-    return () => {
-      canceled = true;
-      clearTimeout(id);
-    };
-  }, [cx, cy, cz]);
-
-  if (!planes) return null;
-
-  return (
-    <group>
-      {planes.map((plane) => (
-        <MediaPlane
-          key={plane.id}
-          position={plane.position}
-          scale={plane.scale}
-          mediaPool={media}
-          mediaIndex={plane.mediaIndex}
-          depthPhase={plane.depthPhase}
-          chunkIndex={plane.chunkIndex}
-          chunkCx={cx}
-          chunkCy={cy}
-          chunkCz={cz}
-          cameraGridRef={cameraGridRef}
-          registryRef={registryRef}
-          spacedRef={spacedRef}
-          onMediaClick={onMediaClick}
-          showLabel={showLabel}
-        />
-      ))}
-      {showLabel && <ChunkLabel cx={cx} cy={cy} />}
-    </group>
-  );
-}
-
-/**
- * How visible an image must be for the cursor to offer it. It was 0.15 ("faint
- * ones far off read as empty space"); lowered on 3 Nov so the faint ones can be
- * hovered and brought forward, which the owner couldn't do with one in the middle.
- * Since 24 Dec it's what a click needs (CLICK_MIN_STRENGTH), the fog counted in:
- * by opacity alone, one empty spot in fifteen showed a hand for an image nobody
- * could see. This one is `?feel=start`'s.
- */
-const HOVER_MIN_OPACITY = 0.05;
 /**
  * The image under the pointer gains opacity (the owner, 2 Nov): it goes this
  * share of the way from where its depth puts it to fully opaque, easing there
@@ -1360,11 +881,8 @@ function imageUnder(scene: THREE.Scene, camera: THREE.Camera, ndc: { x: number; 
   const hits = hoverRay
     .intersectObjects(scene.children, true)
     .filter(({ object }) => object.userData.clickable && object.visible)
-    .map(({ object }) => ({
-      object,
-      o: AS_BEFORE ? ((object as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity : strengthOf(object, camera),
-    }))
-    .filter(({ o }) => (AS_BEFORE ? o > HOVER_MIN_OPACITY : o >= CLICK_MIN_STRENGTH));
+    .map(({ object }) => ({ object, o: strengthOf(object, camera) }))
+    .filter(({ o }) => o >= CLICK_MIN_STRENGTH);
   if (!hits.length) return null;
   const most = Math.max(...hits.map(({ o }) => o));
   return hits.find(({ o }) => o >= most - 0.05)?.object ?? null;
@@ -1386,16 +904,14 @@ type ControllerState = {
   /** The pointer is over the canvas itself (not the frame, a page or a panel). */
   pointerOnCanvas: boolean;
   velocity: { x: number; y: number; z: number };
-  targetVel: { x: number; y: number; z: number };
+  /** Sideways, what the drag and the keys ask for; through depth the wheel has its own (wheel). */
+  targetVel: { x: number; y: number };
   basePos: { x: number; y: number; z: number };
   drift: { x: number; y: number };
   mouse: { x: number; y: number };
   lastMouse: { x: number; y: number };
-  scrollAccum: number;
   /** The wheel's and the trackpad's speed through depth (wheel.ts). */
   wheel: WheelFlow;
-  /** `?wheel=direct`: what the wheel moved that the gallery hasn't shown yet, in depth units. */
-  wheelMove: number;
   isDragging: boolean;
   lastTouches: Touch[];
   lastTouchDist: number;
@@ -1422,22 +938,17 @@ type ControllerState = {
   frameMs: number;
   /** When it was drawn. */
   frameAt: number;
-  lastChunkKey: string;
-  lastChunkUpdate: number;
-  pendingChunk: { cx: number; cy: number; cz: number } | null;
 };
 
 const createInitialState = (camZ: number): ControllerState => ({
   pointerOnCanvas: false,
   velocity: { x: 0, y: 0, z: 0 },
-  targetVel: { x: 0, y: 0, z: 0 },
+  targetVel: { x: 0, y: 0 },
   basePos: { x: 0, y: 0, z: camZ },
   drift: { x: 0, y: 0 },
   mouse: { x: 0, y: 0 },
   lastMouse: { x: 0, y: 0 },
-  scrollAccum: 0,
   wheel: wheelFlow(),
-  wheelMove: 0,
   isDragging: false,
   lastTouches: [],
   lastTouchDist: 0,
@@ -1452,17 +963,12 @@ const createInitialState = (camZ: number): ControllerState => ({
   clock: frameClock(),
   frameMs: 16.7,
   frameAt: 0,
-  lastChunkKey: "",
-  lastChunkUpdate: 0,
-  pendingChunk: null,
 });
 
 function SceneController({
   media,
   onMediaClick,
   debugElRef,
-  tuningGenVersion,
-  showGuides,
   splashSrc,
   splashAspect,
   onSplashReady,
@@ -1471,14 +977,12 @@ function SceneController({
   media: MediaItem[];
   onMediaClick?: (item: MediaItem, rect: { x: number; y: number; width: number; height: number }) => void;
   debugElRef?: React.RefObject<HTMLDivElement | null>;
-  tuningGenVersion?: number;
-  showGuides?: boolean;
   splashSrc?: string;
   splashAspect?: number;
   onSplashReady?: () => void;
   onSplashGone?: () => void;
 }) {
-  const { camera, gl, scene, size } = useThree();
+  const { camera, gl, scene } = useThree();
   const isTouchDevice = useIsTouchDevice();
   const [, getKeys] = useKeyboardControls<keyof KeyboardKeys>();
 
@@ -1490,16 +994,9 @@ function SceneController({
 
   const state = React.useRef<ControllerState>(createInitialState(INITIAL_CAMERA_Z));
   const cameraGridRef = React.useRef<CameraGridState>({
-    cx: 0,
-    cy: 0,
-    cz: 0,
-    camZ: INITIAL_CAMERA_Z,
     camX: 0,
     camY: 0,
-    portrait: false,
-    reach: BEFORE_REACH,
     scrollDelta: 0,
-    moved: 0,
     down: true,
     frameMs: MOTION_FRAME_MS,
     rest: 0,
@@ -1507,32 +1004,22 @@ function SceneController({
     cumulativeScroll: 0,
   });
   const planeRegistryRef = React.useRef<PlaneRegistry>(new Map());
-  const spacedRef = React.useRef<Map<string, Spaced>>(new Map());
-  /** When the images were last spaced out, until when to go on, where the camera was and how far it has moved since;
-   *  and the most the window has shown since the gallery last moved (spacing.ts). */
-  const spacingRef = React.useRef({ at: 0, until: 0, panX: 0, panY: 0, moved: 0, seesX: 0, seesY: 0 });
   /** The first flight's rehearsal: tries left, since when the gallery rests, frames left of the one going on. */
   const rehearsalRef = React.useRef({ tries: REHEARSE_TRIES, at: 0, frames: 0 });
-  /** The haze: where the fog began as the page opened, how far it has shifted since, and to where. */
-  const hazeRef = React.useRef({ near: 0, far: 0, now: 0, to: 0 });
 
-  const [chunks, setChunks] = React.useState<ChunkData[]>([]);
   React.useEffect(() => setPool(media), [media]);
 
-  // The composer's images (composer.ts), and those of them in place now.
-  const [composer] = React.useState(() =>
-    COMPOSED
-      ? new Composer(
-          media.map(({ width, height, project }) => ({ aspect: width && height ? width / height : 1, project })),
-          rulesFor(KIND, false),
-          Math.floor(Math.random() * 4294967296),
-          (picture) => isLoaded(media[picture]),
-          KIND,
-          (picture) => isLoaded(media[picture]),
-          AT_ONCE,
-          COME
-        )
-      : null
+  // The gallery's images (composer.ts), and those of them in place now.
+  const [composer] = React.useState(
+    () =>
+      new Composer(
+        media.map(({ width, height, project }) => ({ aspect: width && height ? width / height : 1, project })),
+        rulesFor(false),
+        Math.floor(Math.random() * 4294967296),
+        (picture) => isLoaded(media[picture]),
+        (picture) => isLoaded(media[picture]),
+        COME
+      )
   );
   /** The splash's image is still to come; without a splash it counts as landed. */
   const splashRef = React.useRef<"waits" | "landed">(document.documentElement.classList.contains("splash") ? "waits" : "landed");
@@ -1585,14 +1072,10 @@ function SceneController({
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (WHEEL_DIRECT) s.wheelMove += e.deltaY * WHEEL_DEPTH_PER_PX;
-      else if (AS_BEFORE) s.scrollAccum += e.deltaY * 0.012;
-      else {
-        // When the fingers moved, not when this ran; unless the browser keeps
-        // another clock for its events (or this one waited behind a stall).
-        const now = performance.now();
-        s.wheel.add(e.deltaY, Math.abs(now - e.timeStamp) < 250 ? e.timeStamp : now);
-      }
+      // When the fingers moved, not when this ran; unless the browser keeps
+      // another clock for its events (or this one waited behind a stall).
+      const now = performance.now();
+      s.wheel.add(e.deltaY, Math.abs(now - e.timeStamp) < 250 ? e.timeStamp : now);
     };
 
     // Touch (constants.ts): one finger swipes through depth (up and down) or
@@ -1672,9 +1155,8 @@ function SceneController({
     const onTouchStart = (e: TouchEvent) => {
       restartTouch(Array.from(e.touches) as Touch[]);
       // A touch catches the gallery mid-glide, as it catches an iPhone list.
-      caughtGlide =
-        !AS_BEFORE && s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
-      if (!AS_BEFORE && s.glide) s.touchCarry = s.velocity.z / s.frameMs;
+      caughtGlide = s.glide !== null && Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) > REST_SPEED * s.frameMs;
+      if (s.glide) s.touchCarry = s.velocity.z / s.frameMs;
       s.touchSteering = true;
       s.glide = null;
       setCursor("grabbing");
@@ -1777,9 +1259,9 @@ function SceneController({
     s.frameMs = dt;
     // Back from another tab: a swipe or a pan it left in the middle of is over,
     // or the gallery would run on by itself (touch glides on its own path, below).
-    if (!AS_BEFORE && now - s.frameAt > AWAY_MS) {
+    if (now - s.frameAt > AWAY_MS) {
       s.velocity = { x: 0, y: 0, z: 0 };
-      s.targetVel = { x: 0, y: 0, z: 0 };
+      s.targetVel = { x: 0, y: 0 };
       s.wheel.stop();
     }
     s.frameAt = now;
@@ -1823,13 +1305,10 @@ function SceneController({
       // start rect must stay valid, and a static scene reads calmer under it.
       s.targetVel.x = 0;
       s.targetVel.y = 0;
-      s.targetVel.z = 0;
       s.velocity.x = 0;
       s.velocity.y = 0;
       s.velocity.z = 0;
-      s.scrollAccum = 0;
       s.wheel.stop();
-      s.wheelMove = 0;
       s.touchMove = { x: 0, y: 0, z: 0 };
       s.touchCarry = 0;
       s.glide = null;
@@ -1863,26 +1342,6 @@ function SceneController({
       if (right) s.targetVel.x += KEYBOARD_SPEED * k;
       if (down) s.targetVel.y -= KEYBOARD_SPEED * k;
       if (up) s.targetVel.y += KEYBOARD_SPEED * k;
-
-      if (WHEEL_DIRECT) {
-        // On trial (WHEEL_DEPTH_PER_PX): the wheel's moves reach the gallery
-        // over a couple of frames and build up no speed of their own, so it
-        // stops when the trackpad does. Above the top speed the rest is dropped.
-        const share = 1 - Math.exp(-dt / WHEEL_SMOOTH_MS);
-        const most = (MAX_VELOCITY * k) / share;
-        s.wheelMove = clamp(s.wheelMove, -most, most);
-        const take = s.wheelMove * share;
-        s.wheelMove -= take;
-        s.velocity.z = take / k;
-        s.targetVel.z = s.velocity.z;
-      } else if (AS_BEFORE) {
-        // Z velocity driven by scroll — applied to image depth offsets, NOT camera Z.
-        // The wheel's input reaches it over a few frames (×0.8 a frame): this
-        // frame passes on what its length takes of it.
-        const keep = 0.8 ** k;
-        s.targetVel.z += (s.scrollAccum * (1 - keep)) / 0.2;
-        s.scrollAccum *= keep;
-      }
     }
 
     const isZooming = Math.abs(s.velocity.z) > 0.05;
@@ -1897,15 +1356,13 @@ function SceneController({
 
     s.targetVel.x = clamp(s.targetVel.x, -MAX_VELOCITY, MAX_VELOCITY);
     s.targetVel.y = clamp(s.targetVel.y, -MAX_VELOCITY, MAX_VELOCITY);
-    s.targetVel.z = clamp(s.targetVel.z, -MAX_VELOCITY, MAX_VELOCITY);
 
     const velocityLerp = 1 - (1 - VELOCITY_LERP) ** k;
     s.velocity.x = lerp(s.velocity.x, s.targetVel.x, velocityLerp);
     s.velocity.y = lerp(s.velocity.y, s.targetVel.y, velocityLerp);
-    s.velocity.z = lerp(s.velocity.z, s.targetVel.z, velocityLerp);
     // Through depth the wheel sets the speed itself (wheel.ts). Applied to the
     // images' depth, not to the camera's.
-    if (!AS_BEFORE && !WHEEL_DIRECT) s.velocity.z = frozen ? 0 : s.wheel.step(dt, now) * MOTION_FRAME_MS;
+    s.velocity.z = frozen ? 0 : s.wheel.step(dt, now) * MOTION_FRAME_MS;
     // How far this frame moves, in velocities (the wheel's are per MOTION_FRAME_MS);
     // touch below sets the frame's move itself.
     let moves = k;
@@ -1953,8 +1410,6 @@ function SceneController({
       }
       s.targetVel.x = 0;
       s.targetVel.y = 0;
-      s.targetVel.z = 0;
-      s.scrollAccum = 0;
       s.wheel.stop();
       moves = 1;
     }
@@ -1966,33 +1421,17 @@ function SceneController({
     const decay = VELOCITY_DECAY ** k;
     s.targetVel.x *= decay;
     s.targetVel.y *= decay;
-    s.targetVel.z *= decay;
 
     // Camera moves only in XY; Z is fixed so all images stay in the same depth reference frame
     camera.position.set(s.basePos.x + s.drift.x, s.basePos.y + s.drift.y, INITIAL_CAMERA_Z);
 
-    const cx = Math.floor(s.basePos.x / CHUNK_SIZE);
-    const cy = Math.floor(s.basePos.y / CHUNK_SIZE);
-    const cz = Math.floor(INITIAL_CAMERA_Z / CHUNK_SIZE);
-
     const depthStep = s.velocity.z * moves;
     const was = cameraGridRef.current;
-    const wide = reachOf((camera as THREE.PerspectiveCamera).fov, frame.size);
-    const reach = wide.x === was.reach.x && wide.y === was.reach.y ? was.reach : wide;
     const newCumScroll = was.cumulativeScroll + depthStep;
-    const moved = Math.abs(depthStep) + Math.hypot(s.velocity.x, s.velocity.y) * moves;
     cameraGridRef.current = {
-      cx,
-      cy,
-      cz,
-      camZ: INITIAL_CAMERA_Z,
       camX: s.basePos.x,
       camY: s.basePos.y,
-      // Read every frame, so turning a phone or resizing the window switches the split at once.
-      portrait: frame.size.height > frame.size.width,
-      reach,
       scrollDelta: depthStep,
-      moved,
       down: Math.abs(depthStep) > 0.0001 ? depthStep > 0 : was.down,
       frameMs: dt,
       rest:
@@ -2004,62 +1443,50 @@ function SceneController({
     };
 
     // The composer's images move, those now in view stay for good, and what comes next is composed.
-    if (composer) {
-      const halfY = Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
-      const eye: Eye = { x: s.basePos.x, y: s.basePos.y, halfX: (halfY * frame.size.width) / frame.size.height, halfY };
-      composer.setRules(rulesFor(KIND, halfY > eye.halfX));
-      // The splash's image takes its place in the middle, and nothing is composed in its way (come.ts).
-      if (COME && splashRef.current !== "landed") {
-        const aspect = splashAspect ?? 16 / 9;
-        if (splashRef.current === "waits" || splashSrc)
-          composer.splashes(splashDepth(aspect, eye.halfX / halfY, halfY), SPLASH_HEIGHT, SPLASH_HEIGHT * aspect);
-        if (splashSrc) splashRef.current = "landed";
-        else if (previewsMayPlay()) {
-          composer.splashes(null);
-          splashRef.current = "landed";
-        }
+    const halfY = Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
+    const eye: Eye = { x: s.basePos.x, y: s.basePos.y, halfX: (halfY * frame.size.width) / frame.size.height, halfY };
+    composer.setRules(rulesFor(halfY > eye.halfX));
+    // The splash's image takes its place in the middle, and nothing is composed in its way (come.ts).
+    if (COME && splashRef.current !== "landed") {
+      const aspect = splashAspect ?? 16 / 9;
+      if (splashRef.current === "waits" || splashSrc)
+        composer.splashes(splashDepth(aspect, eye.halfX / halfY, halfY), SPLASH_HEIGHT, SPLASH_HEIGHT * aspect);
+      if (splashSrc) splashRef.current = "landed";
+      else if (previewsMayPlay()) {
+        composer.splashes(null);
+        splashRef.current = "landed";
       }
-      composer.move(depthStep, eye);
-      if (!frozen) {
-        const { rest, pace } = cameraGridRef.current;
-        const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
-        const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
-        composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
-        const going = {
-          scroll: cameraGridRef.current.down ? (1 as const) : (-1 as const),
-          x: sideways ? s.velocity.x : 0,
-          y: sideways ? s.velocity.y : 0,
-          // Where it comes to rest if it's let go now.
-          to: sideways ? { x: s.basePos.x + s.velocity.x * GLIDES_ON, y: s.basePos.y + s.velocity.y * GLIDES_ON } : undefined,
-          still: Math.abs(depthStep) < 0.001,
-          pace,
-        };
-        // By the frame's length, 1.5ms of a 120Hz one: with slow frames it fell behind, and the middle was empty.
-        composer.compose(eye, going, Math.min(6, 0.18 * dt));
-      }
-      const shown = placedRef.current;
-      if (now - shown.at > PLACE_EVERY_MS) {
-        shown.at = now;
-        const next = composer.mounted(eye);
-        const ids = next.map((run) => run.key).join();
-        if (ids !== shown.ids) {
-          shown.ids = ids;
-          setPlaced(next);
-        }
+    }
+    composer.move(depthStep, eye);
+    if (!frozen) {
+      const { rest, pace } = cameraGridRef.current;
+      const sideways = Math.hypot(s.velocity.x, s.velocity.y) > 0.01;
+      const hovered = (hoveredImage?.userData.run as Run | undefined) ?? null;
+      composer.look({ ...eye, x: camera.position.x, y: camera.position.y }, now, rest > 0.1, hovered, sideways && pace < PANS_BELOW);
+      const going = {
+        scroll: cameraGridRef.current.down ? (1 as const) : (-1 as const),
+        x: sideways ? s.velocity.x : 0,
+        y: sideways ? s.velocity.y : 0,
+        // Where it comes to rest if it's let go now.
+        to: sideways ? { x: s.basePos.x + s.velocity.x * GLIDES_ON, y: s.basePos.y + s.velocity.y * GLIDES_ON } : undefined,
+        still: Math.abs(depthStep) < 0.001,
+        pace,
+      };
+      // By the frame's length, 1.5ms of a 120Hz one: with slow frames it fell behind, and the middle was empty.
+      composer.compose(eye, going, Math.min(6, 0.18 * dt));
+    }
+    const shown = placedRef.current;
+    if (now - shown.at > PLACE_EVERY_MS) {
+      shown.at = now;
+      const next = composer.mounted(eye);
+      const ids = next.map((run) => run.key).join();
+      if (ids !== shown.ids) {
+        shown.ids = ids;
+        setPlaced(next);
       }
     }
 
-    // The images nobody can see are moved so the next ones come one after another (spacing.ts).
-    const spacing = spacingRef.current;
-    spacing.moved += moved;
-    if (!spacing.until) spacing.until = now + 3 * SPACE_AFTER_MS;
     const moving = Math.abs(s.velocity.x) + Math.abs(s.velocity.y) + Math.abs(s.velocity.z) > 0.01;
-    if (moving || reach !== was.reach) spacing.until = Math.max(spacing.until, now + SPACE_AFTER_MS);
-    const halfY = Math.tan(((camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
-    const halfX = (halfY * frame.size.width) / frame.size.height;
-    // Narrowed while the gallery rests: what the window showed stays put, for when it's widened again.
-    spacing.seesX = moving ? halfX : Math.max(spacing.seesX, halfX);
-    spacing.seesY = moving ? halfY : Math.max(spacing.seesY, halfY);
     const rehearsal = rehearsalRef.current;
     // The last one too: by then there are no tries left.
     if ((rehearsal.tries || isRehearsing()) && !frozen) {
@@ -2070,7 +1497,7 @@ function SceneController({
       } else if (!isRehearsing() && rehearsal.frames) rehearsal.tries = 0;
       else if (!isRehearsing() && now - rehearsal.at > REHEARSE_AFTER_MS) {
         // One nobody can see; another each time, as its picture may not be in.
-        const unseen = [...planeRegistryRef.current].filter(([, plane]) => plane.o === 0).map(([key]) => key);
+        const unseen = [...planeRegistryRef.current].filter(([, shows]) => shows === 0).map(([key]) => key);
         const key = unseen[(rehearsal.tries * 7) % Math.max(1, unseen.length)];
         rehearsal.tries--;
         rehearsal.at = now;
@@ -2080,129 +1507,23 @@ function SceneController({
         }
       }
     }
-    const haze = hazeRef.current;
-    if (!AS_BEFORE && !composer && !frozen && now < spacing.until && now - spacing.at >= SPACE_EVERY_MS) {
-      const cam = cameraGridRef.current;
-      const fog = scene.fog as THREE.Fog;
-      setScreenReach(halfY, halfX / halfY);
-      haze.to = spaceOut(
-        spacedRef.current,
-        {
-          x: camera.position.x,
-          y: camera.position.y,
-          panX: cam.camX,
-          panY: cam.camY,
-          halfX,
-          halfY,
-          seesX: spacing.seesX,
-          seesY: spacing.seesY,
-          scroll: newCumScroll,
-          haze: haze.now,
-          through: (depth) => 1 - THREE.MathUtils.smoothstep(depth, fog.near, fog.far),
-          panned: Math.hypot(cam.camX - spacing.panX, cam.camY - spacing.panY),
-          moved: spacing.moved,
-          goesAway: (place) => comesCloser(place, cam),
-          hidden: (chunkX, chunkY) => !inReach(chunkX - cam.cx, chunkY - cam.cy, cam.reach),
-        },
-        cam.down
-      );
-      spacing.at = now;
-      spacing.moved = 0;
-      spacing.panX = cam.camX;
-      spacing.panY = cam.camY;
-    }
-    if (!AS_BEFORE && moving && scene.fog instanceof THREE.Fog && Math.abs(haze.to - haze.now) > 0.05) {
-      if (!haze.far) {
-        haze.near = scene.fog.near;
-        haze.far = scene.fog.far;
-      }
-      const pans = 2 * (moved - Math.abs(depthStep)) > Math.abs(depthStep);
-      const { pace } = cameraGridRef.current;
-      const stops = pace < HAZE_STOP_PACE && Math.abs(depthStep) / dt < 0.8 * pace;
-      const over = pans ? HAZE_PAN_MS : stops ? HAZE_STOP_MS : HAZE_SCROLL_MS;
-      haze.now += (haze.to - haze.now) * (1 - Math.exp(-dt / over));
-      scene.fog.near = haze.near + haze.now;
-      scene.fog.far = haze.far + haze.now;
-    }
-
     const debugEl = debugElRef?.current;
     if (debugEl) {
       debugEl.textContent =
         `pos    x:${s.basePos.x.toFixed(0).padStart(7)}  y:${s.basePos.y.toFixed(0).padStart(7)}\n` +
-        `chunk  cx:${String(cx).padStart(3)}  cy:${String(cy).padStart(3)}\n` +
         `vel.z  ${s.velocity.z.toFixed(3).padStart(8)}  zoom:${isZooming ? "Y" : "N"}\n` +
         `cumScroll  ${newCumScroll.toFixed(1)}`;
     }
 
-    // Also when the window's shape asks for more of the lattice, or less.
-    const key = `${cx},${cy},${cz},${reach.x},${reach.y}`;
-    if (key !== s.lastChunkKey) {
-      s.pendingChunk = { cx, cy, cz };
-      s.lastChunkKey = key;
-    }
-
-    const throttleMs = getChunkUpdateThrottleMs(isZooming, Math.abs(s.velocity.z));
-
-    if (!composer && s.pendingChunk && shouldThrottleUpdate(s.lastChunkUpdate, throttleMs, now)) {
-      const { cx: ucx, cy: ucy, cz: ucz } = s.pendingChunk;
-      s.pendingChunk = null;
-      s.lastChunkUpdate = now;
-
-      setChunks(
-        latticeOffsets(reach).map((o) => ({
-          key: `${ucx + o.dx},${ucy + o.dy},${ucz + o.dz},v${tuningGenVersion ?? 0}`,
-          cx: ucx + o.dx,
-          cy: ucy + o.dy,
-          cz: ucz + o.dz,
-        }))
-      );
-    }
   });
 
   React.useEffect(() => {
     const s = state.current;
     s.basePos = { x: camera.position.x, y: camera.position.y, z: INITIAL_CAMERA_Z };
-    if (COMPOSED) return;
-
-    setChunks(
-      latticeOffsets(reachOf((camera as THREE.PerspectiveCamera).fov, size)).map((o) => ({
-        key: `${o.dx},${o.dy},${o.dz},v${tuningGenVersion ?? 0}`,
-        cx: o.dx,
-        cy: o.dy,
-        cz: o.dz,
-      }))
-    );
   }, [camera]);
-
-  React.useEffect(() => {
-    if (!tuningGenVersion || COMPOSED) return;
-    const { cx, cy, cz, reach } = cameraGridRef.current;
-    setChunks(
-      latticeOffsets(reach).map((o) => ({
-        key: `${cx + o.dx},${cy + o.dy},${cz + o.dz},v${tuningGenVersion}`,
-        cx: cx + o.dx,
-        cy: cy + o.dy,
-        cz: cz + o.dz,
-      }))
-    );
-  }, [tuningGenVersion]);
 
   return (
     <>
-      {chunks.map((chunk) => (
-        <Chunk
-          key={chunk.key}
-          cx={chunk.cx}
-          cy={chunk.cy}
-          cz={chunk.cz}
-          media={media}
-          cameraGridRef={cameraGridRef}
-          registryRef={planeRegistryRef}
-          spacedRef={spacedRef}
-          onMediaClick={onMediaClick}
-          showLabel={!!debugElRef && (showGuides ?? true)}
-        />
-      ))}
       {placed.map((run) => (
         <MediaPlane
           key={run.key}
@@ -2211,15 +1532,8 @@ function SceneController({
           position={new THREE.Vector3(run.x, run.y, INITIAL_CAMERA_Z - run.depth)}
           scale={sizeOf(run)}
           mediaPool={media}
-          mediaIndex={run.picture}
-          depthPhase={0}
-          chunkIndex={0}
-          chunkCx={0}
-          chunkCy={0}
-          chunkCz={0}
           cameraGridRef={cameraGridRef}
           registryRef={planeRegistryRef}
-          spacedRef={spacedRef}
           onMediaClick={onMediaClick}
         />
       ))}
@@ -2266,13 +1580,12 @@ export function InfiniteCanvasScene({
   showFps = false,
   showControls = false,
   showDebug = false,
-  showTuning = false,
   cameraFov = 60,
   cameraNear = 1,
   // Past the fog, or images would pop in where the camera stops seeing.
-  cameraFar = COMPOSED ? Math.max(500, fogOf(KIND, COME).far + 40) : 500,
-  fogNear = COMPOSED ? fogOf(KIND, COME).near : 240,
-  fogFar = COMPOSED ? fogOf(KIND, COME).far : 480,
+  cameraFar = fogOf(COME).far + 40,
+  fogNear = fogOf(COME).near,
+  fogFar = fogOf(COME).far,
   backgroundColor = "#ffffff",
   fogColor = "#ffffff",
   splashSrc,
@@ -2285,32 +1598,12 @@ export function InfiniteCanvasScene({
   // At most 2 device pixels per CSS pixel on touch screens: 1.25, as it was,
   // drew a phone's gallery at 42% of a 3x screen's pixels and stretched it,
   // softer than on a computer (the owner, 7 Nov). At 2, a gallery image's
-  // ~250px at most is ~500 pixels, which its 512px texture holds
+  // ~350px at most is ~700 pixels, from a 600px texture
   // (texture-manager.ts).
   // A computer draws at its screen's own 2 too since 23 Dec (1.5 before: every
   // photo a little soft on a retina screen), unless it can't keep up (keepsUp).
   const [slow, setSlow] = React.useState(false);
-  const dpr = Math.min(window.devicePixelRatio || 1, isTouchDevice || !(slow || AS_BEFORE) ? 2 : 1.5);
-  const [tuningGenVersion, setTuningGenVersion] = React.useState(0);
-  const [panelOpen, setPanelOpen] = React.useState(false);
-  const [showGuides, setShowGuides] = React.useState(false);
-  const [tv, setTv] = React.useState({
-    itemsPerChunk: tuning.itemsPerChunk,
-    minSize: tuning.minSize,
-    maxSize: tuning.maxSize,
-    depthFadeNear: tuning.depthFadeNear,
-    depthFadeStart: tuning.depthFadeStart,
-    depthFadeEnd: tuning.depthFadeEnd,
-    zSpread: tuning.zSpread,
-  });
-
-  const bumpGen = () => {
-    clearPlaneCache();
-    forgetLeftBehind();
-    forgetPictures();
-    setTuningGenVersion((v) => v + 1);
-  };
-
+  const dpr = Math.min(window.devicePixelRatio || 1, isTouchDevice || !slow ? 2 : 1.5);
   // Stable reference — prevents R3F from resetting camera position on every parent re-render
   const cameraPos = React.useMemo<[number, number, number]>(() => [0, 0, INITIAL_CAMERA_Z], []);
 
@@ -2345,13 +1638,11 @@ export function InfiniteCanvasScene({
           <fog attach="fog" args={[fogColor, fogNear, fogFar]} />
           <SceneColours />
           <AdaptiveFov baseFov={cameraFov} />
-          {!isTouchDevice && !slow && !AS_BEFORE && <KeepsUp onSlow={() => setSlow(true)} />}
+          {!isTouchDevice && !slow && <KeepsUp onSlow={() => setSlow(true)} />}
           <SceneController
             media={media}
             onMediaClick={onMediaClick}
             debugElRef={showDebug ? debugElRef : undefined}
-            tuningGenVersion={tuningGenVersion}
-            showGuides={showGuides}
             splashSrc={splashSrc}
             splashAspect={splashAspect}
             onSplashReady={onSplashReady}
@@ -2374,185 +1665,6 @@ export function InfiniteCanvasScene({
           </div>
         )}
         {showDebug && <div ref={debugElRef} className={styles.debugPanel} />}
-        {showTuning && (
-          <div className={styles.tuningPanel}>
-            <div className={styles.tuningPanelHeader}>
-              <span>Tuning</span>
-              <button type="button" className={styles.tuningToggle} onClick={() => setPanelOpen((o) => !o)}>
-                {panelOpen ? "−" : "+"}
-              </button>
-            </div>
-            {panelOpen && (
-              <>
-                <label>
-                  <span className={styles.labelRow}>
-                    Density {tv.itemsPerChunk}
-                    <span className={styles.info} data-tip="Images per chunk cell. Higher = denser canvas.">
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={1}
-                    max={4}
-                    step={1}
-                    value={tv.itemsPerChunk}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.itemsPerChunk = v;
-                      setTv((t) => ({ ...t, itemsPerChunk: v }));
-                      bumpGen();
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Min size {tv.minSize}
-                    <span className={styles.info} data-tip="Smallest image size in world units.">
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={10}
-                    max={50}
-                    value={tv.minSize}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.minSize = v;
-                      setTv((t) => ({ ...t, minSize: v }));
-                      bumpGen();
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Max size {tv.maxSize}
-                    <span className={styles.info} data-tip="Largest image size in world units.">
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={15}
-                    max={70}
-                    value={tv.maxSize}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.maxSize = v;
-                      setTv((t) => ({ ...t, maxSize: v }));
-                      bumpGen();
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Fade in end {tv.depthFadeNear}
-                    <span
-                      className={styles.info}
-                      data-tip="Depth at which images reach full opacity after entering. Lower = faster fade-in."
-                    >
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={5}
-                    max={150}
-                    step={5}
-                    value={tv.depthFadeNear}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.depthFadeNear = v;
-                      setTv((t) => ({ ...t, depthFadeNear: v }));
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Fade out start {tv.depthFadeStart}
-                    <span
-                      className={styles.info}
-                      data-tip="Depth at which images begin fading out. Higher = images stay fully visible longer."
-                    >
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={50}
-                    max={950}
-                    step={10}
-                    value={tv.depthFadeStart}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.depthFadeStart = v;
-                      setTv((t) => ({ ...t, depthFadeStart: v }));
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Cycle length {tv.depthFadeEnd}
-                    <span
-                      className={styles.info}
-                      data-tip="Full depth cycle before an image wraps back. Higher = longer between repeat appearances."
-                    >
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={300}
-                    max={2000}
-                    step={10}
-                    value={tv.depthFadeEnd}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.depthFadeEnd = v;
-                      setTv((t) => ({ ...t, depthFadeEnd: v }));
-                      bumpGen();
-                    }}
-                  />
-                </label>
-                <label>
-                  <span className={styles.labelRow}>
-                    Z spacing {tv.zSpread}
-                    <span
-                      className={styles.info}
-                      data-tip="How spread out images are across the depth cycle. High = images at very different depths (more Z gap). Low = images clustered at similar depths."
-                    >
-                      ⓘ
-                    </span>
-                  </span>
-                  <input
-                    type="range"
-                    min={50}
-                    max={tv.depthFadeEnd}
-                    step={10}
-                    value={Math.min(tv.zSpread, tv.depthFadeEnd)}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      tuning.zSpread = v;
-                      setTv((t) => ({ ...t, zSpread: v }));
-                      bumpGen();
-                    }}
-                  />
-                </label>
-                {showDebug && (
-                  <button
-                    type="button"
-                    className={styles.tuningToggle}
-                    style={{ alignSelf: "flex-start", marginTop: 4 }}
-                    onClick={() => setShowGuides((g) => !g)}
-                  >
-                    {showGuides ? "Hide guides" : "Show guides"}
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        )}
       </div>
     </KeyboardControls>
   );

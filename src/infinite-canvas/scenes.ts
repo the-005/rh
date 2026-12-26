@@ -1,14 +1,14 @@
 /**
- * Two other ways to compose the gallery (24 Dec), on trial next to the site's
- * own (look.ts). Both place several images at once at points along the scroll;
- * the composer fills in around them (composer.ts).
+ * What the gallery is composed of (24 Dec; the owner, 25 Dec: "go with mix"):
+ * scenes and families in turn. Both place several images at once at points along
+ * the scroll; the composer fills in around them (composer.ts).
  *
- * `?look=b`, Scenes: page layouts, made by hand, that come together at one
- * point of the scroll and drift apart again, as one half of the gallery comes
- * closer and the other goes away.
+ * Scenes: page layouts, made by hand, that come together at one point of the
+ * scroll and drift apart again, as one half of the gallery comes closer and the
+ * other goes away.
  *
- * `?look=c`, Families: images of one project travelling together, a hand's
- * width apart, one just behind the other.
+ * Families: images of one project travelling together, a hand's width apart, one
+ * just behind the other.
  */
 
 /** Where an image stands on screen as the scene comes together: its middle, the screen's edges at -1 and 1 (up is 1), and its height as a share of the screen's. */

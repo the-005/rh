@@ -67,11 +67,9 @@ let cameraGoal: CameraGoal | null = null;
 
 /**
  * A project closes on whatever image you were looking at, and the plane you
- * opened it from takes that image home. The override is keyed by plane and
- * pinned to the depth cycle it was first read in (the plane fills that in), so
- * once the plane cycles on, its own pool takes over again.
+ * opened it from takes that image home, and keeps it.
  */
-const mediaOverrides = new Map<string, { item: MediaItem; cycle: number | null }>();
+const mediaOverrides = new Map<string, MediaItem>();
 let swapWaiter: { key: string; item: MediaItem; onReady: () => void } | null = null;
 /** Where the flying plane is on screen this frame, so a page closed before it
  *  has landed can send it back from there. */
@@ -87,19 +85,12 @@ export function getHeroScreenRect(): TransitionRect | null {
 
 /** Put `item` on plane `key`; `onReady` fires once the plane is drawing it. */
 export function swapTransitionSource(key: string, item: MediaItem, onReady: () => void): void {
-  mediaOverrides.set(key, { item, cycle: null });
+  mediaOverrides.set(key, item);
   swapWaiter = { key, item, onReady };
 }
 
-export function getMediaOverride(key: string, cycle: number): MediaItem | null {
-  const o = mediaOverrides.get(key);
-  if (!o) return null;
-  if (o.cycle === null) o.cycle = cycle;
-  if (o.cycle !== cycle) {
-    mediaOverrides.delete(key);
-    return null;
-  }
-  return o.item;
+export function getMediaOverride(key: string): MediaItem | null {
+  return mediaOverrides.get(key) ?? null;
 }
 
 /** The plane calls this once it is drawing `item`; returns the waiter to fire, once. */
@@ -165,9 +156,10 @@ let rehearsing = false;
 export const isRehearsing = (): boolean => rehearsing;
 export function rehearseFlight(key: string, rect: TransitionRect): void {
   rehearsing = true;
-  // The image a closed project leaves behind, asked about each way it can be.
-  mediaOverrides.set("", { item: {} as MediaItem, cycle: null });
-  for (const cycle of [0, 0, 1]) getMediaOverride("", cycle);
+  // The image a closed project leaves behind, asked about once.
+  mediaOverrides.set("", {} as MediaItem);
+  getMediaOverride("");
+  mediaOverrides.delete("");
   // In as a real one, but to a place far outside the window (rect), and it's at
   // nothing until it sets off; back hidden.
   beginHeroTween(key, rect, REHEARSAL_MS, () => {

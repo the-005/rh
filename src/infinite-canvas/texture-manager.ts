@@ -1,7 +1,5 @@
 import * as THREE from "three";
 import { isGalleryAway, whenImagesMayLoad } from "~/src/splash/hold";
-import { AS_BEFORE } from "./feel";
-import { COMPOSED } from "./look";
 import type { MediaItem } from "./types";
 
 // Getting images to the GPU without stalling a frame (the owner, 7 Nov: the
@@ -24,7 +22,7 @@ const STRIPS = 4;
 // 245 images, which a phone can't hold comfortably. Tablets and computers keep
 // the full copy.
 // The composer's images stand up to 42% of a phone's height, some 350px (24 Dec).
-const PHONE_TEXTURE_PX = COMPOSED ? 600 : 512;
+const PHONE_TEXTURE_PX = 600;
 const PHONE =
   (window.matchMedia?.("(pointer: coarse)").matches ?? false) && Math.min(window.screen.width, window.screen.height) < 600;
 
@@ -388,7 +386,7 @@ const sendStrip = (renderer: THREE.WebGLRenderer) => {
   }
 };
 
-/** The gallery's pictures, for loading the ones no image has carried yet (fillAtRest). */
+/** The gallery's pictures, for loading the ones no image has carried yet (fillStock). */
 let pool: MediaItem[] = [];
 export const setPool = (items: MediaItem[]) => {
   pool = items;
@@ -445,26 +443,6 @@ function fillStock(moving: boolean) {
   next();
   restingSince = PHONE ? now - PHONE_FILL_AFTER_MS + PHONE_FILL_EVERY_MS : now - FILL_AFTER_MS + FILL_EVERY_MS;
 }
-function fillAtRest(moving: boolean) {
-  if (COMPOSED) {
-    fillStock(moving);
-    return;
-  }
-  // Not on a phone, often on mobile data: there, what the scrolling asks for.
-  if (PHONE) return;
-  const now = performance.now();
-  if (moving || !restingSince) restingSince = now;
-  if (now - restingSince < FILL_AFTER_MS || loading || queued.size || ready.length || striping.length || isGalleryAway()) return;
-  // A visitor saving data gets the ones their scrolling asks for.
-  if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
-  while (filled < pool.length && textureCache.has(pool[filled].canvasUrl)) filled++;
-  if (filled < pool.length) {
-    unhurried.add(pool[filled].canvasUrl);
-    getTexture(pool[filled]);
-  }
-  restingSince = now - FILL_AFTER_MS + FILL_EVERY_MS;
-}
-
 /** Once a frame, from the frame loop: start the next downloads, and send what
  *  has arrived to the GPU. On a computer, one strip a frame while the gallery
  *  moves, where a dropped frame shows; a whole image's (STRIPS) while it rests
@@ -475,8 +453,8 @@ function fillAtRest(moving: boolean) {
  *  UPLOAD_BUDGET_MS. */
 export function uploadTextures(renderer: THREE.WebGLRenderer, moving: boolean) {
   frame++;
-  galleryMoves = moving && !AS_BEFORE;
-  if (!AS_BEFORE) fillAtRest(moving);
+  galleryMoves = moving;
+  fillStock(moving);
   pump();
   if (striping.length) {
     for (let n = moving || unhurried.has(striping[0].key) ? 1 : STRIPS; n > 0 && striping.length; n--) sendStrip(renderer);
@@ -488,11 +466,11 @@ export function uploadTextures(renderer: THREE.WebGLRenderer, moving: boolean) {
   const start = performance.now();
   for (
     let first = true;
-    ready.length && (first || ((!moving || AS_BEFORE) && performance.now() - start < UPLOAD_BUDGET_MS));
+    ready.length && (first || (!moving && performance.now() - start < UPLOAD_BUDGET_MS));
     first = false
   ) {
     // Nobody waits for the stock: it goes up between the swipes.
-    const at = moving && COMPOSED ? ready.findIndex((r) => !unhurried.has(r.key)) : 0;
+    const at = moving ? ready.findIndex((r) => !unhurried.has(r.key)) : 0;
     if (at < 0) return;
     const { key, texture, image, bitmap } = ready.splice(at, 1)[0];
     texture.image = image;
