@@ -35,6 +35,11 @@ const CHASE_MOST_MS = 4000;
 /** Frames both are drawn, so the one below never shows through a gap. */
 const OVERLAP_FRAMES = 3;
 
+/** Only when it changes: written anew every frame, the word under the pointer
+ *  was another one by the time it was let go, and Safari takes that for no click. */
+const say = (el: HTMLElement | null, word: string) => {
+  if (el && el.textContent !== word) el.textContent = word;
+};
 const frames = (n: number, then: () => void) => {
   requestAnimationFrame(() => (n > 1 ? frames(n - 1, then) : then()));
 };
@@ -114,7 +119,7 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     const f = fit.current;
     if (closing.current) return;
     if (active) goesOn.current = false;
-    const playing = !active ? (goesOn.current ? 0 : null) : f?.centring ? f.k : items[current]?.type === "video" ? current : null;
+    const playing = !active ? (goesOn.current ? 0 : null) : f ? f.k : items[current]?.type === "video" ? current : null;
     const next = active ? items.findIndex((item, k) => k > current && item.type === "video") : -1;
     items.forEach((item, k) => {
       if (item.type !== "video") return;
@@ -132,7 +137,6 @@ export function useStripVideos({ items, current, active, centre }: Options) {
         userPaused.current.delete(k);
       }
     });
-    if (f && f.k !== playing && !f.centring) unfit();
   });
 
   const showUI = (k: number) => {
@@ -186,6 +190,14 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     // The press stopped the strip: clicked again on its way to the middle, it goes on there.
     if (fit.current) Object.assign(fit.current, { pos: centre(k), centring: true });
     togglePlay(k);
+  };
+
+  /** The fitted video, where the strip stands for it: that's the one you're on,
+   *  even if a neighbour takes up more of the screen (on a phone a landscape
+   *  video is shorter than what's above and below it). */
+  const heldAt = (pos: number) => {
+    const f = fit.current;
+    return f && Math.abs(pos - f.pos) <= UNFIT_PX ? f.k : null;
   };
 
   /** The window was resized or the phone turned: a fitted video stays in the
@@ -425,8 +437,8 @@ export function useStripVideos({ items, current, active, centre }: Options) {
         box.style.left = `${left}px`;
         box.style.width = `${Math.max(0, right - left)}px`;
         const playing = !v.paused;
-        if (playButton.current) playButton.current.textContent = playing ? "Pause" : "Play";
-        if (muteButton.current) muteButton.current.textContent = v.muted ? "Unmute" : "Mute";
+        say(playButton.current, playing ? "Pause" : "Play");
+        say(muteButton.current, v.muted ? "Unmute" : "Mute");
         if (head.current) {
           head.current.className = `${styles.head} ${playing ? styles.headPlaying : styles.headStopped}`;
           head.current.style.left = `${v.duration ? (v.currentTime / v.duration) * 100 : 0}%`;
@@ -507,6 +519,7 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     fitted,
     click,
     scrolled,
+    heldAt,
     moved,
     hideAll,
     arrive,

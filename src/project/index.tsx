@@ -397,7 +397,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       rowRef.current.style.transform = layoutRef.current.vertical
         ? `translate3d(0, ${-pos}px, 0)`
         : `translate3d(${-pos}px, 0, 0)`;
-    const k = imageAt(pos);
+    const k = videos.heldAt(pos) ?? imageAt(pos);
     if (k !== currentRef.current) {
       currentRef.current = k;
       setCurrent(k);
