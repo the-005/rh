@@ -64,6 +64,7 @@ import {
   VELOCITY_LERP,
 } from "./constants";
 import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
+import { sizeUnderPointer } from "./hover";
 import styles from "./style.module.css";
 import { COME } from "./look";
 import { decidePreviews, previewTexture, wantPreview } from "./previews";
@@ -590,7 +591,7 @@ function MediaPlane({
     }
 
     // Shrinking away as the index opens, or growing back (view-shrink.ts).
-    const viewScale = galleryScale(regKey, depth) * state.grown;
+    const viewScale = galleryScale(regKey, depth) * state.grown * sizeUnderPointer(state, hovered, cam.frameMs);
     mesh.scale.set(displayScale.x * viewScale, displayScale.y * viewScale, 1);
 
     registryRef.current.set(regKey, state.opacity);
