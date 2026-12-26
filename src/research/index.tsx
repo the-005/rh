@@ -68,17 +68,16 @@ const PHONE_GAP_REM = 0.75;
 // bigger slider to touch (the stylesheet).
 const PHONE = "(max-width: 767px)";
 
-// Phones and tablets load the smallest copy of each image that's sharp there
-// (`fileFor`): the 3000px ones came to 7.3MB on a phone, which shows them ~340
-// pixels wide. Laptops load the 3000px files, as before.
-const TOUCH = "(hover: none), (pointer: coarse)";
+// Every screen loads the smallest copy of each image that's sharp there
+// (`fileFor`): the 3000px ones are 7.6MB, on a phone that shows them ~340
+// pixels wide and on a laptop that shows them ~450. Phones since 24 Dec,
+// laptops since 26 Dec.
 
 type View = {
   width: number;
   height: number;
   rem: number;
   phone: boolean;
-  touch: boolean;
   dpr: number;
   /** The most the page has been pinched in, in whole steps: 1 is not at all. */
   zoom: number;
@@ -135,7 +134,7 @@ function layOut(items: Item[], mode: Mode, view: View) {
  */
 function fileFor(item: Item, width: number, view: View) {
   const pixels = width * view.dpr * view.zoom;
-  const copy = view.touch ? item.copies.find((c) => c.width >= pixels) : undefined;
+  const copy = item.copies.find((c) => c.width >= pixels);
   return `/${(copy ?? item).url}`;
 }
 
@@ -145,7 +144,6 @@ function measure(main: HTMLElement, stage: HTMLElement): View {
     height: main.clientHeight,
     rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 12,
     phone: window.matchMedia(PHONE).matches,
-    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
     zoom: Math.ceil((window.visualViewport?.scale ?? 1) - 0.05),
   };
@@ -158,7 +156,6 @@ export function ResearchPage() {
     height: window.innerHeight,
     rem: 12,
     phone: window.matchMedia(PHONE).matches,
-    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
     zoom: 1,
   }));
@@ -182,7 +179,6 @@ export function ResearchPage() {
         prev.height === next.height &&
         prev.rem === next.rem &&
         prev.phone === next.phone &&
-        prev.touch === next.touch &&
         prev.dpr === next.dpr &&
         prev.zoom >= next.zoom
           ? prev
@@ -194,9 +190,12 @@ export function ResearchPage() {
     observer.observe(main);
     observer.observe(stage);
     window.visualViewport?.addEventListener("resize", update);
+    // Moved to a sharper screen: the page's size may stay the same.
+    window.addEventListener("resize", update);
     return () => {
       observer.disconnect();
       window.visualViewport?.removeEventListener("resize", update);
+      window.removeEventListener("resize", update);
     };
   }, []);
 
