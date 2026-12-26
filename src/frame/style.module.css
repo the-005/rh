@@ -172,7 +172,7 @@
   font: inherit;
   font-size: var(--font-size);
   cursor: pointer;
-  opacity: 0.5;
+  opacity: var(--nav-rest, 0.5);
   transition: opacity 0.2s ease;
 }
 

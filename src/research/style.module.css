@@ -45,12 +45,12 @@
 
 .slider::-webkit-slider-runnable-track {
   height: 1px;
-  background: #bbbbbb;
+  background: var(--track, #bbbbbb);
 }
 
 .slider::-moz-range-track {
   height: 1px;
-  background: #bbbbbb;
+  background: var(--track, #bbbbbb);
 }
 
 .slider::-webkit-slider-thumb {
@@ -71,7 +71,7 @@
 }
 
 .slider:focus-visible {
-  outline: 1px solid #111111;
+  outline: 1px solid var(--focus-line, #111111);
   outline-offset: 4px;
 }
 
@@ -89,7 +89,7 @@
   left: 0;
   display: block;
   transform-origin: 0 0;
-  background: #f2f2f2;
+  background: var(--picture-ground, #f2f2f2);
 }
 
 /* Phones get the slider too (the owner, 7 Nov: it was hidden, so a phone only

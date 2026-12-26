@@ -4,7 +4,7 @@
   /* The played row's line and playhead (playing, or stopped where it is, until
      the hand moves): nearly gone, so the pictures have the screen. Hovering
      shows neither. */
-  --playing-opacity: 0.2;
+  --playing-opacity: var(--line-strength, 0.2);
   /* Preview size by shape, r being width ÷ height:
        height = anchor × (r ÷ 0.8)^−k
      4:5 photos (most of ours) sit at the anchor. k = 0 makes every shape the
@@ -218,7 +218,7 @@
    on down the list, the one playing. Everything else dims, so the eye has one
    place to be. Played, its line fades in along its top. */
 .list:has(.active) .row:not(.active) {
-  color: #444444;
+  color: var(--ink-3, #444444);
 }
 
 .list .active[data-quiet] {
@@ -306,7 +306,7 @@
 .meta,
 .credits {
   min-width: 0;
-  color: #666666;
+  color: var(--ink-2, #666666);
   white-space: nowrap;
   transition: color 0.2s ease;
 }
@@ -314,7 +314,7 @@
 /* Set, not inherited from the row: its own colour is on its way from the lit
    row's to this one, so the greys turned nearly black before they dimmed. */
 .list:has(.active) .row:not(.active) :is(.meta, .credits) {
-  color: #444444;
+  color: var(--ink-3, #444444);
 }
 
 .meta {
@@ -346,7 +346,7 @@
 
 .creditsMore {
   flex: none;
-  color: #444444;
+  color: var(--ink-3, #444444);
 }
 
 .creditsNames + .creditsMore {
@@ -651,11 +651,11 @@
 .phoneKind {
   grid-column: 1 / -1;
   margin-bottom: 12px;
-  color: #666666;
+  color: var(--ink-2, #666666);
 }
 
 .phoneRole {
-  color: #666666;
+  color: var(--ink-2, #666666);
 }
 
 .phoneName {
