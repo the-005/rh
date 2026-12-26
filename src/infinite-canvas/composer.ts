@@ -336,6 +336,8 @@ const LANDS_ELSEWHERE = 60;
 const LANDS_ON = 0.13;
 /** …by images that are still there this much scroll further on. */
 const ENDURES = 90;
+/** What holds the middle along a drag is at least this tall, as a share of Rules.anchor: 26% of the screen on a laptop. */
+const HOLDS = 1.3;
 /** From this deep on an image may come up where it stands, out of the distance. */
 const EMERGES = 420;
 /** Covering less of the screen than this, a view hardly holds anything: what it needs doesn't wait its turn, but this
@@ -2078,8 +2080,8 @@ export class Composer {
   private keepsMiddle(way: { x: number; y: number }, eye: Eye) {
     for (let at = 14 + BESIDE_STEP; at <= BESIDE; at += BESIDE_STEP) {
       const view = this.sample(way, at + 10, eye);
-      // No tiny one: they stayed on, three together, as it was scrolled on.
-      if (!view.middle && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10, undefined, TINY)) return;
+      // A large one: smaller ones shrank to a row of tiny ones as it was scrolled on.
+      if (!view.middle && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10, undefined, HOLDS)) return;
     }
   }
 
