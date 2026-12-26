@@ -61,6 +61,8 @@ The owner, 24 Dec: the gallery felt "scattered", too many images arriving togeth
   - **"I don't mind overlapping, but like, at one point they gotta separate"** (a, `parts` in composer.ts): two dark photos lay over each other for 21 seconds. Photos pass over each other, but as the gallery comes to rest the farther one drifts off to the nearest free place, over 0.9s, and stays there; with no room it goes. In the distance one that's covered on its way out goes, and one on its way in waits for room: they lay over each other three times as often without that.
   - **Judging it**: `~/rh-gallery-drag-qa/journey/four.py` (freezes of the browser taken out: `arrivals.py` and `blinks.py` count each as every image going and coming back), `why.py`, `check4.sh`.
 - **The same photo in two files** (17 in the material) counts as two photos, the owner says; one file is never in view twice.
+- **A site with few pictures** (`FEW`, 120; projects can be hidden in the admin): there a picture may be in the gallery at more than one place, farther apart than one can see, and comes again sooner. With one place each they ran out as one scrolled on, and the gallery stayed empty (26 Dec; checked from 1 to 245 pictures with `~/rh-one-qa/pool.mjs`; from 12 on it's as full as with all).
+- **The graphics chip can take its memory back** (a laptop that slept): `reloadTextures` fetches a computer's pictures again, from the browser's cache; they went up in strips, and three.js had nothing to send again.
 
 ### Key modules
 

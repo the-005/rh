@@ -711,6 +711,8 @@ export class Composer {
     view: { starting: boolean; full: boolean; inFog: boolean; back: boolean }
   ) {
     if (view.back || (run.faded !== undefined && this.time - run.faded < BACK_AFTER_MS)) return 0;
+    // The same photo is in view already: it waits until that one has gone.
+    if (this.few && this.runs.some((other) => other.here && other.picture === run.picture)) return 0;
     if (wish < ASKS || view.full) return 0;
     // Too late to come in: it's in plain sight by now, and nobody has seen it there before.
     // One the view needs, with a side empty or hardly anything there, comes at once, late or not.
