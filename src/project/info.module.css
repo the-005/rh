@@ -1,0 +1,305 @@
+/* Project info on the project page, three ways to compare (./info.tsx). The
+   index's parts: its greys, its row's line, its 20px, its columns. Text is drawn
+   light and blended by difference, like the index's rows. */
+.name,
+.rowName {
+  color: var(--ink, #eeeeee);
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.second {
+  color: var(--ink-2, #666666);
+  min-width: 0;
+}
+
+.right {
+  text-align: right;
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+/* One credit a line: the role at the left, the name at the right. A long role
+   wraps rather than push its name out. */
+.credits {
+  display: grid;
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  column-gap: 1.5rem;
+}
+
+.credits .name {
+  text-align: right;
+}
+
+.end,
+.openRow,
+.under,
+.beside {
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  font-weight: 300;
+  line-height: 1.25;
+  pointer-events: none;
+}
+
+/* --- a. the end of the strip ---------------------------------------------- */
+
+/* On the page's own ground, so there's no picture under the text and nothing
+   to blend with but the page. */
+.end {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  background: var(--site-bg, #ffffff);
+  transition: opacity 0.3s ease;
+}
+
+/* The line across the middle of the screen, where the index plays its row and
+   the videos have their controls; the text hangs from it. */
+.endText {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  padding: 20px 2rem;
+  border-top: 1px solid color-mix(in srgb, var(--ink, #eeeeee) calc(var(--line-strength, 0.2) * 100%), transparent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1.5rem;
+  mix-blend-mode: difference;
+}
+
+.endText .credits {
+  grid-column: 1 / -1;
+  margin-top: 12px;
+}
+
+.endDown {
+  width: 100%;
+  height: auto;
+}
+
+/* Down a column it's as tall as its text: the line under the last image, and
+   room at the bottom for the phone's own bar. */
+.endDown .endText {
+  top: 0;
+  border-top-color: transparent;
+  padding: 24px var(--page-padding, 1.5rem) 72px;
+}
+
+/* --- b. the word and the row it opens --------------------------------------- */
+
+.word {
+  position: absolute;
+  /* Level with the counter; the × and its padding to the right of it. */
+  top: 1rem;
+  right: 4rem;
+  z-index: 20;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  font-weight: 300;
+  line-height: inherit;
+  color: var(--ink, #ffffff);
+  mix-blend-mode: difference;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity 0.4s ease;
+}
+
+/* A finger's worth of room around a small word. */
+.word::before {
+  content: "";
+  position: absolute;
+  inset: -14px -12px;
+}
+
+.wordShown {
+  opacity: var(--nav-rest, 0.5);
+  pointer-events: auto;
+  transition: opacity 0.2s ease;
+}
+
+.wordShown:hover,
+.wordOn {
+  opacity: 1;
+}
+
+/* As the menu marks the page you're on. */
+.wordOn {
+  text-decoration: underline;
+  text-underline-offset: 0.35em;
+}
+
+.word:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 4px;
+}
+
+/* The strip fades most of the way into the page's ground, further than under
+   the hold's mask (75%), so the greys can be read over any picture. */
+.veil {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--site-bg, #ffffff) 90%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  cursor: default;
+  transition: opacity 0.3s ease;
+}
+
+/* In dark a bright picture shines through more than a dark one does in light:
+   at 90% the roles were gone over it. */
+:root[data-theme="dark"] .veil {
+  background: color-mix(in srgb, var(--site-bg, #111111) 96%, transparent);
+}
+
+.openRow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  z-index: 13;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px 44vw 100px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+  padding: 20px calc(var(--page-padding, 1.5rem) + 12px);
+  border-top: 1px solid color-mix(in srgb, var(--ink, #eeeeee) calc(var(--line-strength, 0.2) * 100%), transparent);
+  mix-blend-mode: difference;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.veil.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.openRow.open {
+  opacity: 1;
+}
+
+.rowYear {
+  grid-column: 4;
+}
+
+.rowCredits {
+  grid-column: 5;
+}
+
+/* Small laptops: the index's own rule, the credits over the year's end. */
+@media screen and (max-width: 73em) {
+  .openRow {
+    grid-template-columns: minmax(0, 1fr) 100px 30vw 60px minmax(0, 1fr);
+  }
+}
+
+/* Phones, and any narrow window: the phone index's open row. */
+@media screen and (max-width: 53em) {
+  .openRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .rowKind {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .rowYear {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+  }
+
+  .rowCredits {
+    grid-column: 1 / -1;
+    margin-top: 12px;
+  }
+}
+
+@media screen and (min-width: 53em) {
+  .word {
+    top: var(--page-padding, 1.5rem);
+  }
+}
+
+/* --- c. with all of the strip ----------------------------------------------- */
+
+/* Over the hold's mask, which dims the row but not this. */
+.under,
+.beside {
+  position: absolute;
+  z-index: 11;
+  mix-blend-mode: difference;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.wholeShown {
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+.left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Hanging under the row, its ends on the row's ends (MARGIN, 32px). */
+.under {
+  left: 32px;
+  right: 32px;
+  top: calc(50% + var(--edge) + 20px);
+  display: flex;
+  justify-content: space-between;
+  gap: 4rem;
+}
+
+.under .left {
+  max-width: 28em;
+}
+
+.under .credits {
+  min-width: 18em;
+  max-width: 28em;
+}
+
+/* Either side of the column, against it: what the project is on its left, who
+   made it on its right, each name under its role. */
+.beside {
+  left: var(--page-padding, 1.5rem);
+  right: var(--page-padding, 1.5rem);
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: calc(2 * (var(--edge) + 16px));
+}
+
+.beside .left {
+  text-align: right;
+}
+
+.beside .credits {
+  display: flex;
+  flex-direction: column;
+}
+
+.beside .credits .name {
+  text-align: left;
+}
+
+.beside .credits .name:not(:last-child) {
+  margin-bottom: 0.6em;
+}

@@ -50,7 +50,7 @@ const SETS: Record<string, DarkSet> = {
   },
 };
 
-const asked = new URLSearchParams(window.location.search).get("dark");
+const asked = new URLSearchParams(`${window.location.search}&${window.location.hash.slice(1)}`).get("dark");
 export const DARK_SET: DarkSet | null = (asked && SETS[asked]) || null;
 
 const ink = (seen: string, ground: string) =>
