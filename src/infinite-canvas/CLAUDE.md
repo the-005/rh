@@ -16,7 +16,7 @@ Two days on how the gallery scrolls, what it shows and how a drag lands. Where t
 - **The canvas stops drawing under every page that covers it** (`onGalleryCovered` in `view-shrink.ts`): the index once the images have shrunk away, research, about; a project by its own pause.
 - **Smoothed edges on computers** (`antialias`), not on phones.
 - **It's drawn only when something in it changed** (`DrawsWhatChanged` in `scene.tsx`, 26 Dec): at rest it drew the same picture 120 times a second (a laptop's processor and graphics process: 464 ms of work a second, now 181). It compares what shows: the camera, the window, the ground, each image's place, size, strength and picture. **Something new that shows in the scene has to be in that comparison**, or it only appears with the next move.
-- **The opening view is composed over several frames** (`begin`, `OPENING_MS`): in one it held a phone's page up for a third of a second (Lighthouse 93, now 98).
+- **The opening view is composed over several frames** (`begin`, `OPENING_MS`): in one it held a phone's page up for a third of a second (Lighthouse 93, now 98). The images in it stand where they did.
 - **Under another page the scene isn't loaded until that page is in** (`wantsGallery` in `src/app/index.tsx`): three.js is 250KB, and the index and Research waited for it on a phone (89 and 92, now 99).
 - **Testing**: layouts are random, so one good look proves nothing; the composer runs in Node on thousands of them. A test that fails once is often the Mac being busy: an empty page freezes for up to 183ms then.
 

@@ -375,8 +375,8 @@ const PARTED = 0.03;
 const PARTS_WITHIN = 0.7;
 const PARTS_EVERY_MS = 60;
 
-/** While the opening is composed a frame may take this many milliseconds: under 50, so the page still answers in between. */
-const OPENING_MS = 22;
+/** While the opening is composed a frame spends this many milliseconds on it: a phone four times slower still answers in between. */
+const OPENING_MS = 10;
 /** It's composed as if scrolled to from this far back. */
 const OPENS_FROM = AHEAD + 60;
 

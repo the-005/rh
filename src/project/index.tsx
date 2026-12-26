@@ -123,6 +123,8 @@ const JOIN_AFTER_MS = 120;
 /** Longest side of the copy the page starts each image on (`midUrl`,
  *  scripts/prepare-work.ts). It was the 1000px canvas copy until 2 Nov. */
 const START_COPY_PX = 1500;
+/** …and of the gallery's copy (`canvasUrl`). */
+const CANVAS_COPY_PX = 1000;
 /** Full-size upgrades after the zoom run this many at a time… */
 const UPGRADE_CONCURRENCY = 2;
 /** …for the images around the one you're on, this many ahead and behind. */
@@ -313,6 +315,19 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   );
   const startsFull = images.map((_, k) => peaks[k] * stripSize * dpr > copyAcross[k]);
   const needsFull = images.map((_, k) => stripSize * dpr > copyAcross[k]);
+  // Where that copy is all the strip ever needs (a phone), the images that stay
+  // small through the zoom start as the gallery's 1000px one instead, as sharp
+  // at that size and often there already, and get the 1500px one as the others
+  // get theirs (26 Dec). On its own link the page waits for the whole row: on a
+  // phone that was 7.9MB for PR-01.
+  const startsSmall = images.map(
+    (img, k) => !needsFull[k] && peaks[k] * stripSize * dpr <= (copyAcross[k] * CANVAS_COPY_PX) / Math.min(START_COPY_PX, Math.max(img.width, img.height))
+  );
+  const fileOf = (k: number, upgraded: boolean) => {
+    const { url, midUrl, canvasUrl } = images[k];
+    if (startsFull[k] || (upgraded && needsFull[k])) return `/${url}`;
+    return `/${startsSmall[k] && !upgraded ? canvasUrl : midUrl}`;
+  };
 
   // The image you clicked is 01, the strip's own order.
   const digits = Math.max(2, String(count).length);
@@ -929,13 +944,13 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const middle = MARGIN + (along[0] * rowSize) / 2;
     if (vertical) box.style.top = `${middle}px`;
     else box.style.left = `${middle}px`;
-    for (const [k, img] of images.entries()) {
+    for (const k of images.keys()) {
       if (growsLarge[k]) continue;
       const el = document.createElement("img");
       el.alt = "";
       el.decoding = "async";
       el.style[vertical ? "width" : "height"] = `${peaks[k] * stripSize}px`;
-      el.src = `/${startsFull[k] ? img.url : img.midUrl}`;
+      el.src = fileOf(k, false);
       box.append(el);
     }
     // On a direct link the image in front is still fading in.
@@ -964,12 +979,12 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       const far = (k: number) => (k >= at ? k - at : (at - k) * (UPGRADE_AHEAD / UPGRADE_BEHIND));
       let k = -1;
       for (let i = 0; i < images.length; i++)
-        if (!startsFull[i] && needsFull[i] && !full.asked.has(i) && far(i) <= UPGRADE_AHEAD && (k < 0 || far(i) < far(k))) k = i;
+        if (!startsFull[i] && (needsFull[i] || startsSmall[i]) && !full.asked.has(i) && far(i) <= UPGRADE_AHEAD && (k < 0 || far(i) < far(k))) k = i;
       if (k < 0) return;
       full.asked.add(k);
       full.running++;
       const img = new Image();
-      img.src = `/${images[k].url}`;
+      img.src = fileOf(k, true);
       img
         .decode()
         .catch(() => {})
@@ -1282,7 +1297,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
             <img
               ref={k === 0 ? heroImgRef : null}
               data-pos={k}
-              src={`/${startsFull[k] || upgraded.has(k) ? img.url : img.midUrl}`}
+              src={fileOf(k, upgraded.has(k))}
               alt=""
               draggable={false}
               decoding="async"
