@@ -133,8 +133,9 @@ export const TOUCH_SMOOTH_MS = 40;
  *  Until 24 Dec it was 0.19, which everything above a gentle swipe ran into: a
  *  hard flick went 220 units where a laptop's goes 616 ("with finger swipe, it
  *  can glide farther", the owner). 0.35 went farthest but "feels maybe too
- *  fast"; here a normal swipe goes as far as it did at 0.35, just calmer. */
-export const TOUCH_DEPTH_MAX = AS_BEFORE ? MAX_VELOCITY / (1000 / 60) : TRY_SPEED || 0.26;
+ *  fast"; 0.26 was "moving kind of slow, even though I'm swiping kind of hard",
+ *  and 0.3 "feels better" (25 Dec, all on their iPhone). */
+export const TOUCH_DEPTH_MAX = AS_BEFORE ? MAX_VELOCITY / (1000 / 60) : TRY_SPEED || 0.3;
 /** Sideways, what's above this as the fingers lift falls away first (TOUCH_GLIDE_SHED_MS). */
 export const TOUCH_PAN_CALM = MAX_VELOCITY / (1000 / 60);
 /** A finger that catches a glide through depth doesn't cut it: what speed it
