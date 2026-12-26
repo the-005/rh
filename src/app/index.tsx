@@ -17,7 +17,7 @@ import { MEDIA, SPLASH } from "~/src/work/data";
 const ALL_MEDIA: MediaItem[] = MEDIA;
 
 // The project page, with GSAP, which only it uses, is a script of its own,
-// fetched as the app first draws (20 Dec): bundled with the app it was 33KB
+// fetched as the gallery first draws (20 Dec): bundled with the app it was 33KB
 // more for the first paint to wait for, 1.3s to 1.6s on a phone's connection.
 // By the time an image can be clicked it's long in. Not React.lazy: that shows
 // a fallback first, and React holds what follows one back for 300ms, so the
@@ -27,6 +27,11 @@ type ProjectPageType = (typeof import("~/src/project"))["ProjectPage"];
 const loadProjectPage = () => import("~/src/project").then((m) => m.ProjectPage);
 /** The page was loaded on a project's own link. */
 const BEGAN_ON_PROJECT = window.location.pathname.startsWith("/project/");
+
+/** How long the page on top has, once it's up, before the gallery's code comes in behind it (the index's rows have faded in by then)… */
+const BEHIND_AFTER_MS = 1500;
+/** …and, while its pictures are still on their way, at most. */
+const BEHIND_AT_MOST_MS = 8000;
 
 const VIEW_PATHS: Record<View, string> = { gallery: "/", index: "/index", research: "/research", about: "/about" };
 
@@ -59,31 +64,6 @@ export function App() {
 
   const projectId = projectOf(location);
 
-  // Its script as the app starts, or, if it didn't come, as a project is opened.
-  // A browser may remember that it failed, and after a deploy it's gone for
-  // good: then the project's own link is loaded anew, once, if the site can be
-  // reached at all. If not, the gallery stays.
-  React.useEffect(() => {
-    if (ProjectPage) return;
-    let left = false;
-    loadProjectPage().then(
-      (page) => left || setProjectPage(() => page),
-      async () => {
-        if (left || !projectId) return;
-        const reached = await fetch("/", { method: "HEAD", cache: "no-store" }).then(
-          (r) => r.ok,
-          () => false
-        );
-        if (left) return;
-        if (reached && !BEGAN_ON_PROJECT) window.location.reload();
-        else navigate("/", { replace: true });
-      }
-    );
-    return () => {
-      left = true;
-    };
-  }, [projectId, ProjectPage]);
-
   // The page itself follows a moment after its address, in pieces between
   // frames instead of all inside the click (React's deferred value): the
   // flight's first frames are its fastest.
@@ -105,6 +85,54 @@ export function App() {
   const [pendingView, setPendingView] = React.useState<View | null>(null);
   const [leavingIndex, setLeavingIndex] = React.useState(false);
   const switching = React.useRef(false);
+
+  // The gallery's scene (three.js, 250KB) and the project page's script come at
+  // once where the gallery is the view. Where another page is, they wait until
+  // that one is in, or until you head for the gallery (26 Dec): loaded
+  // together, they held up the index's rows and Research's pictures by two
+  // seconds on a phone's connection, for a gallery nobody saw yet.
+  const [behind, setBehind] = React.useState(false);
+  const wantsGallery = behind || pendingView === "gallery" || (view === "gallery" && !projectId);
+  React.useEffect(() => {
+    if (behind) return;
+    if (wantsGallery) {
+      setBehind(true);
+      return;
+    }
+    const since = performance.now();
+    const look = () => {
+      const waiting = performance.now() - since < BEHIND_AT_MOST_MS && Array.from(document.images).some((img) => !img.complete);
+      if (waiting) timer = window.setTimeout(look, 300);
+      else setBehind(true);
+    };
+    let timer = window.setTimeout(look, BEHIND_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [behind, wantsGallery]);
+
+  // The project page's script, or, if it didn't come, once more as a project is
+  // opened. A browser may remember that it failed, and after a deploy it's gone
+  // for good: then the project's own link is loaded anew, once, if the site can
+  // be reached at all. If not, the gallery stays.
+  React.useEffect(() => {
+    if (ProjectPage || !(wantsGallery || projectId)) return;
+    let left = false;
+    loadProjectPage().then(
+      (page) => left || setProjectPage(() => page),
+      async () => {
+        if (left || !projectId) return;
+        const reached = await fetch("/", { method: "HEAD", cache: "no-store" }).then(
+          (r) => r.ok,
+          () => false
+        );
+        if (left) return;
+        if (reached && !BEGAN_ON_PROJECT) window.location.reload();
+        else navigate("/", { replace: true });
+      }
+    );
+    return () => {
+      left = true;
+    };
+  }, [projectId, ProjectPage, wantsGallery]);
 
   const goTo = async (next: View) => {
     // A project's route counts as the gallery, so Home from a project still goes.
@@ -179,16 +207,18 @@ export function App() {
         onSkip={dismissSplash}
       />
       <Frame view={pendingView ?? view} onViewChange={goTo} showNav={!projectId} />
-      <InfiniteCanvas
-        media={ALL_MEDIA}
-        onMediaClick={handleMediaClick}
-        cameraFov={48}
-        splashSrc={splashFrame ?? undefined}
-        splashAspect={splashAspect}
-        onSplashReady={dismissSplash}
-        // Out of sight is gone for the visit: drop the frame and its texture.
-        onSplashGone={() => setSplashFrame(null)}
-      />
+      {wantsGallery && (
+        <InfiniteCanvas
+          media={ALL_MEDIA}
+          onMediaClick={handleMediaClick}
+          cameraFov={48}
+          splashSrc={splashFrame ?? undefined}
+          splashAspect={splashAspect}
+          onSplashReady={dismissSplash}
+          // Out of sight is gone for the visit: drop the frame and its texture.
+          onSplashGone={() => setSplashFrame(null)}
+        />
+      )}
       {view === "research" && !projectId && <ResearchPage />}
       {view === "about" && !projectId && <AboutPage />}
       {view === "index" && !projectId && <IndexPage leaving={leavingIndex} />}
