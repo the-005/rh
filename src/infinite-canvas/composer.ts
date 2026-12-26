@@ -21,7 +21,7 @@
  * No three.js and no page in here, so it runs on its own for testing.
  */
 
-import { BETWEEN, type Way as Coming, FAINTER, RESTS_MS, WAYS } from "./come";
+import { type Way as Coming, WAYS } from "./come";
 import { FAMILIES, SCENES_TALL, SCENES_WIDE, type Spot } from "./scenes";
 
 export type Shape = { aspect: number; project?: string };
@@ -81,6 +81,8 @@ export type Run = {
   settles?: 0 | 1;
   recedes?: boolean;
   nearby?: boolean;
+  /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
+  drift?: { x: number; y: number; ms: number; done: number };
   shown?: number;
 };
 
@@ -401,6 +403,12 @@ const STEPS_UP_MS = 79;
 const SLIVER = 0.4;
 /** The splash's image (scene.tsx, SplashPlane) is as good as gone from this deep, and no photo lies in its way until then. */
 const SPLASH_GONE = 460;
+/** Two that rest one over the other drift apart over this long, to this far between them (in halves of the screen's height)… */
+const PARTS_MS = 900;
+const PARTED = 0.03;
+/** …and no farther than this; where there's no room for that, the farther one goes. */
+const PARTS_WITHIN = 0.7;
+const PARTS_EVERY_MS = 60;
 
 /** Where along the scroll several images come together, which arrangement it is, and which way round. */
 type Gathering = {
@@ -495,6 +503,9 @@ export class Composer {
   /** The splash's image, which shrinks away through the middle as the gallery is first scrolled. */
   private splash: Run | null = null;
   private splashAt = 0;
+  /** When it last looked for two that rest one over the other (parts). */
+  private partedAt = 0;
+  private partsAt = 0;
   /** It has been dragged: until then nothing here changes how it scrolls. */
   private landed = false;
   /** Since when nothing has held the middle, not counting pans. */
@@ -547,7 +558,7 @@ export class Composer {
     this.way = come && look !== "site" ? WAYS[come] : null;
     if (this.way) {
       seeWay(this.way);
-      this.turns = { ...this.turns, ms: 600, within: [BETWEEN, BETWEEN + 12] };
+      this.turns = { ...this.turns, ms: this.way.turn, within: this.way.within };
     }
     this.shapes = shapes;
     this.rules = this.wider(rules);
@@ -571,7 +582,8 @@ export class Composer {
 
   private wider(rules: Rules): Rules {
     this.asked = rules;
-    return this.way ? { ...rules, most: rules.most + this.way.more } : rules;
+    if (!this.way) return rules;
+    return { ...rules, most: rules.most + this.way.more, covers: this.way.covers?.[rules.tall ? 1 : 0] ?? rules.covers };
   }
 
   /** The splash's image: this deep and this large, in the middle. Null once it's out of the way, or never came. */
@@ -675,7 +687,9 @@ export class Composer {
         // behind was gone in a blink as they drew closer.
         const { behind } = this.rules;
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
-        if (behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
+        // (With `parts`, not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
+        const passes = !this.way?.parts || run.depth < FOCUS || (run.here && !run.recedes);
+        if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
         clear = Math.min(clear, clamp((Math.max(across, along) - TOUCHING) / (this.rules.air * 0.8 - TOUCHING), 0, 1));
@@ -684,6 +698,7 @@ export class Composer {
       if (clear < 0.5 && (run.here || run.gaveWay !== undefined)) run.gaveWay = now;
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
+    if (this.way?.parts) this.parts(eye, now, resting && !panning, held);
     // One whose picture is still on its way counts: as a visit starts, others came up beside it until the view was full.
     const there = shown.filter(({ run }) => (run.here || !this.hasCome(run.picture)) && run.clear > 0.5 && run.depth < FOCUS);
     const filled = there.some(({ run }) => run.middle) || this.splashHolds();
@@ -796,7 +811,8 @@ export class Composer {
     const way = this.way as Coming;
     const at = clamp((way.far - run.depth) / (way.far - way.full), 0, 1);
     const still = rest > 0.5;
-    const off = !run.on || run.out;
+    const covered = way.parts && run.depth > FOCUS && run.clear < 0.5;
+    const off = !run.on || run.out || covered;
     const to = off ? 0 : run.clear;
     const room = run.room ?? 1;
     run.room =
@@ -804,9 +820,12 @@ export class Composer {
     // As it comes up in an empty middle (rise): it only counts as such for a moment.
     this.rising(run);
     if (off) {
-      if (run.here) this.here--;
-      run.here = false;
-      if (!run.on || run.room < 0.02) run.come = 0;
+      const faded = !run.on || run.room < 0.02;
+      if (run.here && (!covered || faded)) {
+        this.here--;
+        run.here = false;
+      }
+      if (faded) run.come = 0;
     } else if (!run.here) {
       run.come = 0;
       run.settles = undefined;
@@ -817,6 +836,7 @@ export class Composer {
       const waits = way.first > 0 && !run.seen && !!run.recedes && !!run.inside;
       if (waits && run.height / (2 * run.depth * halfY) > way.first) return { strength: 0, size: 1 };
       const back = run.gaveWay !== undefined && this.time - run.gaveWay < BACK_AFTER_MS;
+      const known = run.seen;
       const inFog = waits || (!this.panning && run.depth > SOLID);
       this.unseen(run, 1, 1, {
         starting: this.time - (this.began ?? this.time) < 300,
@@ -829,12 +849,14 @@ export class Composer {
       if ((run.recedes || this.panning || this.glides) && (run.shown ?? 1) < SLIVER) run.come = still ? 1 : at;
       if (still) run.settles = 1;
       run.nearby = !!run.recedes;
+      // Back from behind the camera, where it was a moment ago.
+      if (way.returns && run.nearby && known && run.depth < 1.3 * run.whole) run.come = 1;
     } else {
       let come = run.come ?? 0;
       if (still) {
         // Nothing stands there pale: it's all there after a while, or gone if it was on its way out, and stays so.
         run.settles ??= run.depth > FOCUS && come < (run.recedes ? 0.4 : 0.15) ? 0 : 1;
-        come = clamp(come + (run.settles ? ms : -ms) / RESTS_MS, 0, 1);
+        come = clamp(come + (run.settles ? ms : -ms) / way.rests, 0, 1);
       } else {
         run.settles = undefined;
         if (run.recedes && run.depth > way.leaves)
@@ -842,7 +864,9 @@ export class Composer {
         else {
           // One from the camera goes on to be all there, however deep it is by then.
           const to = run.nearby ? 1 : at;
-          if (come < to) come = Math.min(to, come + this.stride / way.over);
+          const over = run.nearby ? way.nearby : run.depth < way.full ? way.overNear : way.over;
+          const step = Math.max(this.stride / over, way.steady && !run.recedes ? ms / way.steady : 0);
+          if (come < to) come = Math.min(to, come + step);
         }
       }
       run.come = come;
@@ -853,7 +877,82 @@ export class Composer {
     }
     const come = run.come ?? 0;
     if (way.opens) return { strength: come > 0 ? run.room : 0, size: eased(come) };
-    return { strength: come ** FAINTER * run.room, size: 1 };
+    return { strength: come ** way.fainter * run.room, size: 1 };
+  }
+
+  /**
+   * Photos may pass over each other, but none rests there (25 Dec; the owner: "I don't mind overlapping, but at one point
+   * they gotta separate"): two dark ones lay over each other for 21 seconds. As the gallery comes to rest the farther one
+   * drifts off to the nearest free place, and stays there: scrolled back, it's where it was last seen.
+   */
+  private parts(eye: Eye, now: number, resting: boolean, held: Run | null) {
+    // Not while a project is open: nothing is looked at then, and it would jump as it's closed.
+    const passed = Math.min(50, now - this.partsAt);
+    this.partsAt = now;
+    for (const run of this.runs) {
+      if (!run.drift) continue;
+      run.drift.ms += passed;
+      const done = eased(run.drift.ms / PARTS_MS);
+      run.x += run.drift.x * (done - run.drift.done);
+      run.y += run.drift.y * (done - run.drift.done);
+      run.drift.done = done;
+      if (done >= 1) run.drift = undefined;
+    }
+    if (!resting || now - this.partedAt < PARTS_EVERY_MS) return;
+    this.partedAt = now;
+    const there = this.runs.filter((run) => run.on && run.here && !run.out && run.clear > 0.5 && run.settles !== 0);
+    // Where each will be, in halves of the screen's height.
+    const spot = (run: Run) => {
+      const left = run.drift ? 1 - run.drift.done : 0;
+      const k = 1 / (run.depth * eye.halfY);
+      return {
+        x: (run.x + (run.drift?.x ?? 0) * left - eye.x) * k,
+        y: (run.y + (run.drift?.y ?? 0) * left - eye.y) * k,
+        w: (run.width / 2) * k,
+        h: (run.height / 2) * k,
+      };
+    };
+    // The cursor's lean moves them against each other a little (PARALLAX_AMOUNT).
+    const gap = (a: Box, b: Box, deepA: number, deepB: number) =>
+      Math.max(Math.abs(a.x - b.x) - a.w - b.w, Math.abs(a.y - b.y) - a.h - b.h) - (8 * Math.abs(1 / deepA - 1 / deepB)) / eye.halfY;
+    const wide = eye.halfX / eye.halfY;
+    const tall = wide < 1;
+    for (const far of [...there].sort((a, b) => b.depth - a.depth)) {
+      if (far.drift) continue;
+      const its = spot(far);
+      const over = there.find((run) => run !== far && run.depth <= far.depth && gap(its, spot(run), far.depth, run.depth) < 0);
+      if (!over) continue;
+      const free = (run: Run) => {
+        const from = spot(run);
+        const others = there.filter((other) => other !== run).map((other) => ({ box: spot(other), depth: other.depth }));
+        for (let r = 0.03; r <= PARTS_WITHIN; r += 0.03)
+          for (let k = 0; k < 16; k++) {
+            const x = r * Math.cos((k * Math.PI) / 8);
+            const y = r * Math.sin((k * Math.PI) / 8);
+            const to = { ...from, x: from.x + x, y: from.y + y };
+            // It stays on its side of the middle, or it would turn round, and in the window.
+            if (tall ? to.y * from.y < 0 : to.x * from.x < 0) continue;
+            if (Math.abs(to.x) > Math.max(wide * 0.95, Math.abs(from.x)) || Math.abs(to.y) > Math.max(0.95, Math.abs(from.y))) continue;
+            if (!others.every((other) => gap(to, other.box, run.depth, other.depth) > PARTED)) continue;
+            const deep = run.depth * eye.halfY;
+            if (this.splash && this.inSplashWay({ ...run, x: run.x + x * deep, y: run.y + y * deep }, eye)) continue;
+            return { x, y };
+          }
+        return null;
+      };
+      // The one under the cursor stays where it is.
+      const [first, second] = far === held ? [over, far] : [far, over];
+      const mover = [first, second].find((run) => run !== held && !run.drift && free(run));
+      const to = mover && free(mover);
+      if (mover && to) {
+        const k = mover.depth * eye.halfY;
+        mover.drift = { x: to.x * k, y: to.y * k, ms: 0, done: 0 };
+      } else if (!over.drift && far !== held) {
+        // No room anywhere: in the distance it fades away slowly, nearer it steps back.
+        if (far.depth > FOCUS) far.settles = 0;
+        else far.out = true;
+      }
+    }
   }
 
   /** The splash's image is in the middle, and holds it. */
@@ -876,12 +975,13 @@ export class Composer {
     return false;
   }
 
-  /** Beside another that goes the same way, and nearly as deep: they'd come in as one (come.ts, BETWEEN). */
+  /** Beside another that goes the same way, and nearly as deep: they'd come in as one (come.ts, between). */
   private together(run: Run, eye: Eye) {
     const away = this.away(run, eye);
+    const between = this.way?.between ?? 0;
     return this.near.some((other) => {
       const apart = other.depth - run.depth;
-      if (other === this.splash || Math.abs(apart) >= BETWEEN || this.away(other, eye) !== away || this.aside(other))
+      if (other === this.splash || Math.abs(apart) >= between || this.away(other, eye) !== away || this.aside(other))
         return false;
       const a = this.box(run, FOCUS, eye.x, eye.y, eye);
       const b = this.box(other, FOCUS + apart, eye.x, eye.y, eye);
@@ -1847,9 +1947,10 @@ export class Composer {
       const same = this.away(other, eye) === away;
       // Going the same way they keep their distance in depth; else they pass each other.
       const from = this.nearest(run) * 0.92;
-      for (let depth = from; depth < LOST + 12; depth += 7) {
+      const till = this.way?.apart || LOST + 12;
+      for (let depth = from; depth < till; depth += 7) {
         const deep = same ? other.depth + depth - run.depth : other.depth + run.depth - depth;
-        if (deep < this.nearest(other) * 0.92 || deep > LOST + 12) continue;
+        if (deep < this.nearest(other) * 0.92 || deep > till) continue;
         if (Math.abs((run.x - eye.x) / depth - (other.x - eye.x) / deep) > run.width / 2 / depth + other.width / 2 / deep)
           continue;
         if (Math.abs((run.y - eye.y) / depth - (other.y - eye.y) / deep) > run.height / 2 / depth + other.height / 2 / deep)
@@ -2199,7 +2300,7 @@ export class Composer {
     const view = this.sample(way, 0, there, true);
     if (view.moving >= this.rules.most || this.bringing(there) >= this.atOnce) return false;
     const [one, other] = this.halves(view, there);
-    const lacks = LANDS_ON - one - other;
+    const lacks = (this.way?.lands ?? LANDS_ON) - one - other;
     const empty = one < BARE || other < BARE;
     if (lacks <= 0 && !empty && view.middle) return false;
     const side = one < other ? -1 : 1;

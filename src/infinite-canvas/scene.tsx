@@ -543,6 +543,9 @@ function MediaPlane({
     // The composer moves its own, once and for all (SceneController).
     if (placed) {
       state.absoluteZOffset = placed.depth;
+      // Two that rest one over the other drift apart (composer.ts, parts).
+      state.cycleX = placed.x;
+      state.cycleY = placed.y;
       return;
     }
     const cam = cameraGridRef.current;

@@ -24,25 +24,119 @@ export type Way = {
   solid: number;
   arrived: number;
   lost: number;
-  /** One let in late, or coming from the camera, is all there after this much depth. */
+  /** One let in late is all there after this much depth… */
   over: number;
+  /** …or after this much if it's near by then… */
+  overNear: number;
+  /** …and at least as fast as it would at rest, over this long (0: only with its depth): late, near and large, it stood there pale. */
+  steady: number;
+  /** At rest it's all there after this long. */
+  rests: number;
+  /** …and one coming from the camera after this much. */
+  nearby: number;
+  /** One that has just flown past the camera is back as it was, as the scroll turns: faded in anew, it was a large pale ghost. */
+  returns: boolean;
+  /** Where two rest one over the other they drift apart (composer.ts, parts). */
+  parts: boolean;
+  /** How strong it is at each share of the way there, as a power: faint for longer. */
+  fainter: number;
   /** It grows to its size instead of fading in. */
   opens: boolean;
   /** Coming from the camera, one nobody has seen yet waits until it's no taller than this share of the screen (0: it doesn't). */
   first: number;
+  /** Next to each other on the way in, two are at least this far apart in depth: at one depth they appeared "all at once"… */
+  between: number;
+  /** …and so are the images of one scene or family, from this to this. */
+  within: [number, number];
   /** So many more may be in sight: the farthest are hardly there yet. */
   more: number;
+  /** A view covers at least this share of the screen (Rules.covers, laptop and phone), if not the usual one. */
+  covers?: [number, number];
+  /** Where a drag lands it covers this (LANDS_ON), and two may come into sight in this many milliseconds (TURNS). */
+  lands: number;
+  turn: number;
+  /** Placed so that none covers another from this deep on (composer.ts, clear); 0: from where it's as good as gone. */
+  apart: number;
 };
 
 export const WAYS: Record<"a" | "b" | "c", Way> = {
-  a: { far: 760, full: 450, leaves: 720, gone: 820, focus: 610, solid: 560, arrived: 660, lost: 700, over: 190, opens: false, first: 0, more: 1 },
-  b: { far: 900, full: 560, leaves: 850, gone: 960, focus: 660, solid: 590, arrived: 790, lost: 850, over: 190, opens: false, first: 0.24, more: 3 },
-  c: { far: 780, full: 430, leaves: 720, gone: 830, focus: 610, solid: 560, arrived: 660, lost: 700, over: 190, opens: true, first: 0, more: 1 },
+  a: {
+    far: 840,
+    full: 470,
+    leaves: 820,
+    gone: 920,
+    focus: 620,
+    solid: 590,
+    arrived: 641,
+    lost: 656,
+    over: 210,
+    overNear: 110,
+    steady: 850,
+    rests: 850,
+    nearby: 50,
+    returns: true,
+    parts: true,
+    between: 70,
+    within: [60, 72],
+    lands: 0.13,
+    turn: 420,
+    apart: 800,
+    covers: [0.16, 0.16],
+    fainter: 1.5,
+    opens: false,
+    first: 0,
+    more: 1,
+  },
+  b: {
+    far: 900,
+    full: 560,
+    leaves: 850,
+    gone: 960,
+    focus: 660,
+    solid: 590,
+    arrived: 790,
+    lost: 850,
+    over: 190,
+    overNear: 190,
+    steady: 0,
+    rests: 850,
+    nearby: 190,
+    returns: false,
+    parts: false,
+    between: 100,
+    within: [100, 112],
+    lands: 0.13,
+    turn: 600,
+    apart: 0,
+    fainter: 1.5,
+    opens: false,
+    first: 0.24,
+    more: 3,
+  },
+  c: {
+    far: 780,
+    full: 430,
+    leaves: 720,
+    gone: 830,
+    focus: 610,
+    solid: 560,
+    arrived: 660,
+    lost: 700,
+    over: 190,
+    overNear: 190,
+    steady: 0,
+    rests: 850,
+    nearby: 190,
+    returns: false,
+    parts: false,
+    between: 100,
+    within: [100, 112],
+    lands: 0.13,
+    turn: 600,
+    apart: 0,
+    fainter: 1.5,
+    opens: true,
+    first: 0,
+    more: 1,
+  },
 };
-
-/** With nothing moving through depth, one that was coming is all there after this long: pale, it looked like flicker. */
-export const RESTS_MS = 850;
-/** Next to each other on the way in, two are at least this far apart in depth: at one depth they appeared "all at once". */
-export const BETWEEN = 100;
-/** Fading in, how strong it is at each share of the way: faint for longer. */
-export const FAINTER = 1.5;
