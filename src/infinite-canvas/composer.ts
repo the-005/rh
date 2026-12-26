@@ -81,6 +81,8 @@ export type Run = {
   settles?: 0 | 1;
   recedes?: boolean;
   nearby?: boolean;
+  /** A drag brought it in, over the edge. */
+  slides?: boolean;
   /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
   drift?: { x: number; y: number; ms: number; done: number };
   shown?: number;
@@ -556,10 +558,7 @@ export class Composer {
     this.turns = TURNS[atOnce];
     seeTo(fogOf(look));
     this.way = come && look !== "site" ? WAYS[come] : null;
-    if (this.way) {
-      seeWay(this.way);
-      this.turns = { ...this.turns, ms: this.way.turn, within: this.way.within };
-    }
+    if (this.way) seeWay(this.way);
     this.shapes = shapes;
     this.rules = this.wider(rules);
     this.loaded = loaded;
@@ -583,6 +582,7 @@ export class Composer {
   private wider(rules: Rules): Rules {
     this.asked = rules;
     if (!this.way) return rules;
+    this.turns = { ...this.turns, ms: this.way.turn[rules.tall ? 1 : 0], within: this.way.within[rules.tall ? 1 : 0] };
     return { ...rules, most: rules.most + this.way.more, covers: this.way.covers?.[rules.tall ? 1 : 0] ?? rules.covers };
   }
 
@@ -848,6 +848,7 @@ export class Composer {
       // Sliding in over the screen's edge it's there at once.
       if ((run.recedes || this.panning || this.glides) && (run.shown ?? 1) < SLIVER) run.come = still ? 1 : at;
       if (still) run.settles = 1;
+      run.slides = way.slides > 0 && (this.panning || this.glides) && (run.shown ?? 1) < 0.9;
       run.nearby = !!run.recedes;
       // Back from behind the camera, where it was a moment ago.
       if (way.returns && run.nearby && known && run.depth < 1.3 * run.whole) run.come = 1;
@@ -856,7 +857,7 @@ export class Composer {
       if (still) {
         // Nothing stands there pale: it's all there after a while, or gone if it was on its way out, and stays so.
         run.settles ??= run.depth > FOCUS && come < (run.recedes ? 0.4 : 0.15) ? 0 : 1;
-        come = clamp(come + (run.settles ? ms : -ms) / way.rests, 0, 1);
+        come = clamp(come + (run.settles ? ms : -ms) / (run.slides ? way.slides : way.rests), 0, 1);
       } else {
         run.settles = undefined;
         if (run.recedes && run.depth > way.leaves)
@@ -865,7 +866,8 @@ export class Composer {
           // One from the camera goes on to be all there, however deep it is by then.
           const to = run.nearby ? 1 : at;
           const over = run.nearby ? way.nearby : run.depth < way.full ? way.overNear : way.over;
-          const step = Math.max(this.stride / over, way.steady && !run.recedes ? ms / way.steady : 0);
+          const steady = !way.steady ? 0 : run.slides ? way.slides : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
+          const step = Math.max(this.stride / over, steady ? ms / steady : 0);
           if (come < to) come = Math.min(to, come + step);
         }
       }
@@ -978,7 +980,7 @@ export class Composer {
   /** Beside another that goes the same way, and nearly as deep: they'd come in as one (come.ts, between). */
   private together(run: Run, eye: Eye) {
     const away = this.away(run, eye);
-    const between = this.way?.between ?? 0;
+    const between = this.way?.between[this.rules.tall ? 1 : 0] ?? 0;
     return this.near.some((other) => {
       const apart = other.depth - run.depth;
       if (other === this.splash || Math.abs(apart) >= between || this.away(other, eye) !== away || this.aside(other))
