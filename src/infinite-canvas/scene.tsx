@@ -26,6 +26,7 @@ import {
   takeSwapWaiter,
 } from "~/src/project/transition-origin";
 import { filmTime, loopTime } from "~/src/project/film-time";
+import { STANDS_STILL } from "~/src/project/video-way";
 import { type FrameClock, frameClock } from "~/src/frame-clock";
 import { backgroundOf, getSettings, subscribeSettings } from "~/src/settings/store";
 import { previewsMayPlay } from "~/src/splash/hold";
@@ -476,7 +477,7 @@ function MediaPlane({
       if (run.mode === "in") run.to = slotNow();
 
       // Flying to or from the project page: the still, which the page shows;
-      // a video, its loop or its film, playing on.
+      // a video, its loop or its film, as it stands or plays.
       const home = run.mode === "out" ? getHomePicture(regKey) : null;
       if (home) home.texture ??= pictureTexture(home.picture);
       const lent = getLentPicture();
@@ -713,14 +714,15 @@ function MediaPlane({
 
           e.stopPropagation();
           stageTransitionSource(regKey);
-          // The video that's clicked never stops: its loop is the page's until
-          // the film shows.
+          // The video that's clicked goes as it is, standing still or playing
+          // on (video-way.ts): its loop is the page's until the film shows.
           const preview = loopUrl;
           const showing = (mesh.material as THREE.MeshBasicMaterial).map;
           const home = getHomePicture(regKey);
           const video = preview && showing === previewTexture(preview, true) ? lendPreview(preview) : null;
           if (video && preview) {
-            if (video.paused) video.play().catch(() => {});
+            if (STANDS_STILL) video.pause();
+            else if (video.paused) video.play().catch(() => {});
             lendPicture({
               key: regKey,
               item: media,

@@ -1,9 +1,6 @@
 /**
- * A video's loop and its film, one in terms of the other. A clicked video never
- * stops on its way to its project page (the owner's pick of two, 26 Dec): the
- * loop plays on as it flies and lands, and the film takes over at the same
- * moment; closing, the film plays on as it flies home, and there the loop takes
- * over.
+ * A video's loop and its film, one in terms of the other, for the moment a
+ * clicked video goes from one to the other and back (video-way.ts).
  */
 import type { MediaItem } from "~/src/infinite-canvas/types";
 

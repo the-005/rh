@@ -2,6 +2,7 @@ import * as React from "react";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 import styles from "./style.module.css";
 import { type HomePicture, type LentPicture, lendPicture } from "./transition-origin";
+import { STANDS_STILL } from "./video-way";
 
 /**
  * Videos in the project strip, as approved in the Strip Video Bench (2 Nov,
@@ -58,7 +59,7 @@ const UI_IDLE_MS = 1200; // the controls fade this long after the last click or 
 export const UNFIT_PX = 40; // scrolling this far from a fitted video puts it back in the strip
 const MARGIN = 18; // the controls keep this far from the screen's edges
 
-// Taking over from the loop as it plays: the film is sent this far
+// Taking over from the loop as it plays (?video=b): the film is sent this far
 // ahead of it and set off as the loop gets there, then runs a little faster or
 // slower, unseen, until the two are this close.
 const AHEAD_S = 0.4;
@@ -269,8 +270,9 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
 
   /**
    * The clicked video on its way in. Its film goes to the moment of the picture
-   * that was clicked: `lent`, the loop as it plays, or without it the still,
-   * which is the loop's first frame.
+   * that was clicked: `lent`, the loop as it stands or plays (video-way.ts), or
+   * without it the still, which is the loop's first frame. It plays from the
+   * landing on, through the wave and the zoom.
    */
   const arrive = (lent: LentPicture | null) => {
     const v = els.current[0];
@@ -284,7 +286,7 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     let raf = 0;
     const c = {
       lent,
-      follows: lent.picture instanceof HTMLVideoElement,
+      follows: !STANDS_STILL && lent.picture instanceof HTMLVideoElement,
       up: [] as HTMLElement[],
       landed: false,
       stop: () => {
@@ -301,14 +303,17 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       show(v);
     };
     const { picture } = lent;
-    // Clicked again just after it came home paused: from the frame it's on.
-    if (!(picture instanceof HTMLVideoElement)) {
+    if (!c.follows || !(picture instanceof HTMLVideoElement)) {
       let there = false;
       seek(v, lent.at(), () => {
         there = true;
       });
       const wait = () => {
-        if (there && v.readyState >= 2) takeOver();
+        if (there && v.readyState >= 2 && c.landed) {
+          goesOn.current = true;
+          takeOver();
+          v.play().catch(() => {});
+        }
         if (!done) raf = requestAnimationFrame(wait);
       };
       raf = requestAnimationFrame(wait);
@@ -360,7 +365,13 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
   const landed = () => {
     const c = carry.current;
     const v = els.current[0];
-    if (!c || !v || c.landed) return;
+    if (!v || c?.landed) return;
+    // Its still was clicked: the film starts there.
+    if (!c) {
+      goesOn.current = true;
+      v.play().catch(() => {});
+      return;
+    }
     c.landed = true;
     // The frame it's on, under the loop while that has yet to be drawn here.
     const pic = c.lent.picture instanceof HTMLVideoElement ? frameOf(c.lent.picture) : c.lent.picture;
@@ -400,8 +411,8 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
 
   /**
    * Closing on slot k: every other video stops, and all sound. What the one
-   * there goes home as: itself, playing on, or if it was paused the frame it's
-   * on. Null for an image, or when its still is all that shows. `leave` takes
+   * there goes home as: the frame it's on, or (?video=b, unless it was paused)
+   * itself, playing on. Null for an image, or when its still is all that shows. `leave` takes
    * it off the page.
    */
   const goHome = (k: number): (Omit<HomePicture, "key"> & { rect: () => DOMRect; leave: () => void }) | { leave: () => void } | null => {
@@ -419,7 +430,7 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       quiet();
       return null;
     }
-    const plays = !v.paused;
+    const plays = !STANDS_STILL && !v.paused;
     quiet(plays ? k : -1);
     const rect = () => v.getBoundingClientRect();
     const hide = () => {
