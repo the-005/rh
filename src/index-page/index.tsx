@@ -1418,23 +1418,33 @@ const LOOP_AFTER_MS = 150;
 function LoopLayer({
   ref,
   src,
+  leaving,
   ...props
-}: React.VideoHTMLAttributes<HTMLVideoElement> & { ref: (el: HTMLElement | null) => void; src: string }) {
+}: React.VideoHTMLAttributes<HTMLVideoElement> & {
+  ref: (el: HTMLElement | null) => void;
+  src: string;
+  leaving: boolean;
+}) {
   const own = React.useRef<HTMLVideoElement>(null);
+  // Gone again before that: it fades out as its still.
   React.useEffect(() => {
     const video = own.current;
-    if (!video) return;
+    if (!video || leaving) return;
     const timer = window.setTimeout(() => {
       video.src = src;
       video.play().catch(() => {});
     }, LOOP_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [src, leaving]);
+  React.useEffect(() => {
+    const video = own.current;
     return () => {
-      window.clearTimeout(timer);
+      if (!video?.src) return;
       video.pause();
       video.removeAttribute("src");
       video.load();
     };
-  }, [src]);
+  }, []);
   return (
     <video
       ref={(el) => {
@@ -1567,7 +1577,7 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
     // standing in until the preview's first frame arrives.
     const preview = PREVIEWS.get(layer.src);
     return preview ? (
-      <LoopLayer key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} />
+      <LoopLayer key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} leaving={layer.left !== null} />
     ) : (
       <img key={layer.id} {...props} src={fileFor(layer.src)} alt="" decoding="async" />
     );
