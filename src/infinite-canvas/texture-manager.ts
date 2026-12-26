@@ -96,6 +96,10 @@ const striping: {
   next: number;
 }[] = [];
 
+/** Goes up as a picture reaches the graphics chip: what's drawn with it has to be drawn again (scene.tsx, DrawsWhatChanged). */
+let arrivals = 0;
+export const pictureArrivals = () => arrivals;
+
 const isTextureLoaded = (tex: THREE.Texture) => tex.userData.uploaded === true;
 
 // The size a phone draws an image at: PHONE_TEXTURE_PX on its long side, never enlarged.
@@ -337,6 +341,7 @@ const setUp = (texture: THREE.Texture, bitmap?: boolean) => {
 // The texture is on the GPU: tell the planes waiting on it.
 const done = (key: string, texture: THREE.Texture) => {
   texture.userData.uploaded = true;
+  arrivals++;
   if (!key.endsWith(LARGE)) onGpu++;
   loadCallbacks.get(key)?.forEach((cb) => {
     try {
@@ -397,6 +402,7 @@ const sendStrip = (renderer: THREE.WebGLRenderer) => {
  * come from the browser's cache once more, the ones on screen first.
  */
 export function reloadTextures() {
+  arrivals++;
   for (let i = striping.length - 1; i >= 0; i--) {
     if (striping[i].next === 0) continue;
     for (const strip of striping[i].strips.slice(striping[i].next)) strip.close();

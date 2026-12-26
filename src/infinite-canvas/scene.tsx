@@ -72,6 +72,7 @@ import {
   holdTexture,
   isLoaded,
   largeOf,
+  pictureArrivals,
   reloadTextures,
   setPool,
   TAKES_LARGE,
@@ -1563,6 +1564,52 @@ function SceneController({
   );
 }
 
+/** Less than this much, in gallery units, sizes and strength alike, nobody sees: a fiftieth of a pixel at most. */
+const UNSEEN_CHANGE = 0.0015;
+/**
+ * Draws the gallery, and only when something in it changed since it was last
+ * drawn (26 Dec): resting, it drew the same picture 120 times a second, which
+ * kept a laptop's graphics chip and a phone's battery busy for nothing. What's
+ * compared is all that shows: the camera, the window, the colours, and each
+ * image's place, size, strength and picture. The canvas keeps its last drawing.
+ */
+function DrawsWhatChanged() {
+  const drawn = React.useRef<number[]>([]);
+  // Back from another tab or app it's drawn once whatever it holds: a phone may have let go of the canvas meanwhile.
+  React.useEffect(() => {
+    const again = () => {
+      drawn.current = [];
+    };
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("pageshow", again);
+    return () => {
+      document.removeEventListener("visibilitychange", again);
+      window.removeEventListener("pageshow", again);
+    };
+  }, []);
+  useFrame(({ gl, scene, camera, size, viewport }) => {
+    const cam = camera as THREE.PerspectiveCamera;
+    const ground = scene.background instanceof THREE.Color ? scene.background.getHex() : 0;
+    const now = [cam.position.x, cam.position.y, cam.position.z, cam.fov, cam.aspect, size.width, size.height, viewport.dpr, ground];
+    now.push(pictureArrivals());
+    let moving = false;
+    scene.traverseVisible((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const { map, opacity } = mesh.material as THREE.MeshBasicMaterial;
+      if ((map as THREE.VideoTexture | null)?.isVideoTexture) moving = true;
+      const at = mesh.parent ?? mesh;
+      now.push(at.position.x + mesh.position.x, at.position.y + mesh.position.y, at.position.z + mesh.position.z);
+      now.push(mesh.scale.x, mesh.scale.y, opacity, map?.id ?? 0, map?.version ?? 0, mesh.renderOrder, mesh.id);
+    });
+    const was = drawn.current;
+    if (!moving && now.length === was.length && now.every((v, i) => Math.abs(v - was[i]) < UNSEEN_CHANGE)) return;
+    drawn.current = now;
+    gl.render(scene, camera);
+  }, 1);
+  return null;
+}
+
 /**
  * The scene's background and fog follow the background setting (`src/settings`),
  * so planes still fade into the page. Set on the objects the props created,
@@ -1650,6 +1697,7 @@ export function InfiniteCanvasScene({
           <color attach="background" args={[backgroundColor]} />
           <fog attach="fog" args={[fogColor, fogNear, fogFar]} />
           <SceneColours />
+          <DrawsWhatChanged />
           <AdaptiveFov baseFov={cameraFov} />
           {!isTouchDevice && !slow && <KeepsUp onSlow={() => setSlow(true)} />}
           <SceneController
