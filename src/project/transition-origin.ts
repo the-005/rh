@@ -273,10 +273,9 @@ export function holdTransition(): void {
 }
 
 /**
- * A video between the gallery and its project page (?video=a, b): on the way
- * in, the picture that was clicked, on loan to the page until the film shows;
- * on the way home, the picture it's closed on, which its image keeps until its
- * loop plays there.
+ * A video between the gallery and its project page: on the way in, the loop
+ * that was clicked, on loan to the page until the film shows; on the way home,
+ * the film, which its image keeps until its loop plays there.
  */
 export interface LentPicture {
   key: string;

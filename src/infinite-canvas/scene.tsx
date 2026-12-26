@@ -25,7 +25,7 @@ import {
   stageTransitionSource,
   takeSwapWaiter,
 } from "~/src/project/transition-origin";
-import { filmTime, loopTime, VIDEO_WAY } from "~/src/project/video-way";
+import { filmTime, loopTime } from "~/src/project/film-time";
 import { type FrameClock, frameClock } from "~/src/frame-clock";
 import { backgroundOf, getSettings, subscribeSettings } from "~/src/settings/store";
 import { previewsMayPlay } from "~/src/splash/hold";
@@ -275,7 +275,7 @@ function MediaPlane({
     const registry = registryRef.current;
     return () => {
       registry.delete(regKey);
-      if (VIDEO_WAY) dropHomePicture(regKey);
+      dropHomePicture(regKey);
     };
   }, [regKey, registryRef]);
 
@@ -476,7 +476,7 @@ function MediaPlane({
       if (run.mode === "in") run.to = slotNow();
 
       // Flying to or from the project page: the still, which the page shows;
-      // a video that flies as it is (?video=a, b), that.
+      // a video, its loop or its film, playing on.
       const home = run.mode === "out" ? getHomePicture(regKey) : null;
       if (home) home.texture ??= pictureTexture(home.picture);
       const lent = getLentPicture();
@@ -601,32 +601,27 @@ function MediaPlane({
     mesh.visible = isVisible;
 
     // A video with a preview plays it (previews.ts): the nearest, most visible
-    // few do; a closed project's image (an override) keeps the still, which the
-    // swap home waits for.
+    // few do.
     if (loopUrl && texture) {
       // Only on screen: a plane off it (but still in the scene) doesn't play.
       const at = mesh.matrixWorld.elements;
       SCREEN_PROBE.set(at[12], at[13], at[14]).project(_state.camera);
       const onScreen = SCREEN_PROBE.z < 1 && Math.abs(SCREEN_PROBE.x) < 1.1 && Math.abs(SCREEN_PROBE.y) < 1.1;
-      const may = isVisible && onScreen && (VIDEO_WAY !== null || !wanted) && previewsMayPlay();
-      const allowed = may && galleryShown();
-      if (allowed) {
+      const may = isVisible && onScreen && previewsMayPlay();
+      if (may && galleryShown()) {
         const cam = _state.camera.position;
         const distance = Math.max(1, Math.hypot(at[12] - cam.x, at[13] - cam.y, at[14] - cam.z));
         wantPreview(loopUrl, (state.opacity * displayScale.y) / distance);
       }
-      let shown = (allowed && previewTexture(loopUrl)) || texture;
-      if (VIDEO_WAY) {
-        // Standing still (the index opens, or four others play) it keeps the
-        // frame it's on. A film that has just come home keeps its own picture
-        // until the loop plays from there.
-        if (may && !allowed) keepPreview(loopUrl);
-        const home = getHomePicture(regKey);
-        if (home) giveBackPreview(loopUrl);
-        const loop = may ? previewTexture(loopUrl, !home) : null;
-        shown = loop ?? (isVisible ? home?.texture : null) ?? texture;
-        if (home && shown !== home.texture) dropHomePicture(regKey);
-      }
+      // Standing still (the index opens, or four others play) it keeps the
+      // frame it's on. A film that has just come home plays on there until the
+      // loop does.
+      else if (may) keepPreview(loopUrl);
+      const home = getHomePicture(regKey);
+      if (home) giveBackPreview(loopUrl);
+      const loop = may ? previewTexture(loopUrl, !home) : null;
+      const shown = loop ?? (isVisible ? home?.texture : null) ?? texture;
+      if (home && shown !== home.texture) dropHomePicture(regKey);
       if (material.map !== shown) material.map = shown;
     }
 
@@ -718,15 +713,14 @@ function MediaPlane({
 
           e.stopPropagation();
           stageTransitionSource(regKey);
-          // The video that's clicked goes as it is (?video=a, b): its loop is
-          // the page's until the film shows.
+          // The video that's clicked never stops: its loop is the page's until
+          // the film shows.
           const preview = loopUrl;
           const showing = (mesh.material as THREE.MeshBasicMaterial).map;
           const home = getHomePicture(regKey);
-          const video = VIDEO_WAY && preview && showing === previewTexture(preview, true) ? lendPreview(preview) : null;
+          const video = preview && showing === previewTexture(preview, true) ? lendPreview(preview) : null;
           if (video && preview) {
-            if (VIDEO_WAY === "a") video.pause();
-            else if (video.paused) video.play().catch(() => {});
+            if (video.paused) video.play().catch(() => {});
             lendPicture({
               key: regKey,
               item: media,
@@ -737,7 +731,6 @@ function MediaPlane({
           } else if (home && showing === home.texture) {
             // Just home, and its loop isn't playing yet: the film's own picture.
             const { picture, at } = home;
-            if (VIDEO_WAY === "a" && picture instanceof HTMLVideoElement) picture.pause();
             lendPicture({ key: regKey, item: media, picture, at: (later = 0) => at() + later, giveBack: () => {} });
           }
           onMediaClick(media, getMeshScreenRect(mesh, e.camera));

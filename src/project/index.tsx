@@ -20,7 +20,6 @@ import {
   swapTransitionSource,
 } from "./transition-origin";
 import styles from "./style.module.css";
-import { VIDEO_WAY } from "./video-way";
 import { nearestVideo, PHONE, useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
 import { getSettings } from "~/src/settings/store";
@@ -175,7 +174,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // What was clicked, kept from the first render; cleared from the module-level
   // store once the page is up.
   const transitionRef = React.useRef(getPendingTransition());
-  // The video that was clicked, as it shows in the gallery (?video=a, b).
+  // The video that was clicked, as it plays in the gallery.
   const lentRef = React.useRef(getLentPicture());
   React.useEffect(clearPendingTransition, []);
   // Opened from the canvas, a plane flies in; opened by its link, nothing does.
@@ -1055,9 +1054,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const fadeClose = () => {
     closingRef.current = true;
     waitingRef.current = false;
-    // Its still showed through as it faded (?video=a, b don't).
-    if (VIDEO_WAY) videos.quiet();
-    else videos.hideAll();
+    videos.quiet();
     releaseTransition();
     const overlay = overlayRef.current;
     if (overlay) {
@@ -1134,9 +1131,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const sourceKey = t.sourceKey;
     closingRef.current = true;
     const video = videos.goHome(k0);
-    if (!video) videos.hideAll();
-    if (video && "picture" in video) setHomePicture({ ...video, key: sourceKey });
-    else setHomePicture(null);
+    setHomePicture(video && "picture" in video ? { ...video, key: sourceKey } : null);
     setCanvasPaused(false);
     // Stop the strip wherever it is.
     stopScroll();

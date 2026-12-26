@@ -8,12 +8,12 @@
  * priority (how visible and how close it is). Only the MAX_PLAYING most wanted
  * previews play, one <video> per preview however many planes show it; the
  * rest pause, and a preview nobody has wanted for a while lets its video go.
- * A plane shows the preview only once it's actually playing, so the still
- * never gives way to a blank or frozen frame.
+ * A plane shows the preview from its first frame on, so the still never gives
+ * way to a blank, and one that stops (the index opens, four others play) keeps
+ * the frame it's on.
  */
 
 import * as THREE from "three";
-import { VIDEO_WAY } from "~/src/project/video-way";
 
 const MAX_PLAYING = 4;
 // A preview not wanted for this long frees its video.
@@ -28,13 +28,13 @@ type Entry = {
   /** Its first frame (or, moved to another moment, that one) has come out of the video. */
   drawn: boolean;
   wanted: number;
-  /** A project page has it, or it waits for its image to land (?video=a, b): nothing here starts, stops or frees it. */
+  /** A project page has it, or it waits for its image to land: nothing here starts, stops or frees it. */
   lent: boolean;
 };
 
 const entries = new Map<string, Entry>();
 let requests = new Map<string, number>();
-/** Previews that stand still for now but stay on screen (?video=a, b). */
+/** Previews that stand still for now but stay on screen. */
 let kept = new Set<string>();
 // Planes drawing a preview this frame and last, for the diagnostic below.
 let shownNow = 0;
@@ -60,7 +60,7 @@ export function previewTexture(url: string, held = false): THREE.Texture | null 
 /** A plane shows its preview standing still: it isn't played, nor let go. */
 export const keepPreview = (url: string) => void kept.add(url);
 
-/** Its video, for the project page to go on with (or stand on), if it has a frame to show. */
+/** Its video, for the project page to go on with, if it has a frame to show. */
 export function lendPreview(url: string): HTMLVideoElement | null {
   const entry = entries.get(url);
   if (!entry?.drawn) return null;
@@ -95,7 +95,7 @@ export function giveBackPreview(url: string) {
   entry.video.remove();
 }
 
-/** The picture a video goes home as (?video=a, b): the frame it was closed on, or the film itself, still playing. */
+/** The picture a video goes home as: the film itself, still playing, or the frame it was paused on. */
 export function pictureTexture(picture: HTMLCanvasElement | HTMLVideoElement): THREE.Texture {
   const texture = picture instanceof HTMLVideoElement ? videoTexture(picture) : new THREE.CanvasTexture(picture);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -167,7 +167,7 @@ function release(url: string, entry: Entry) {
 /** Once a frame, before the planes: play the most wanted, pause the rest. */
 export function decidePreviews(now: number) {
   // The time the gallery was covered doesn't count: they go on where they were.
-  if (VIDEO_WAY && now - lastFrame > STALL_MS) for (const entry of entries.values()) entry.wanted += now - lastFrame;
+  if (now - lastFrame > STALL_MS) for (const entry of entries.values()) entry.wanted += now - lastFrame;
   lastFrame = now;
   shownLast = shownNow;
   shownNow = 0;
