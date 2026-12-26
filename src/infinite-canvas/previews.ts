@@ -60,7 +60,7 @@ export function previewTexture(url: string, held = false): THREE.Texture | null 
 /** A plane shows its preview standing still: it isn't played, nor let go. */
 export const keepPreview = (url: string) => void kept.add(url);
 
-/** Its video, for the project page to go on with, if it has a frame to show. */
+/** Its video, for the project page to show until the film is there, if it has a frame to show. */
 export function lendPreview(url: string): HTMLVideoElement | null {
   const entry = entries.get(url);
   if (!entry?.drawn) return null;
@@ -89,17 +89,12 @@ export function giveBackPreview(url: string) {
   if (!entry?.lent) return;
   entry.lent = false;
   entry.wanted = performance.now();
-  entry.video.className = "";
-  entry.video.removeAttribute("style");
-  // Out of the page a video stops by itself; the gallery starts it again.
-  entry.video.remove();
 }
 
-/** The picture a video goes home as: the film itself, still playing, or the frame it was paused on. */
-export function pictureTexture(picture: HTMLCanvasElement | HTMLVideoElement): THREE.Texture {
-  const texture = picture instanceof HTMLVideoElement ? videoTexture(picture) : new THREE.CanvasTexture(picture);
+/** The picture a video goes home as: the frame it was closed on. */
+export function pictureTexture(picture: HTMLCanvasElement): THREE.Texture {
+  const texture = new THREE.CanvasTexture(picture);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
   return texture;
 }
 
@@ -110,15 +105,6 @@ export function pictureTexture(picture: HTMLCanvasElement | HTMLVideoElement): T
   planes: shownLast,
   videos: [...entries].map(([url, e]) => ({ url, playing: e.playing, time: Number(e.video.currentTime.toFixed(2)) })),
 });
-
-function videoTexture(video: HTMLVideoElement) {
-  const texture = new THREE.VideoTexture(video);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.generateMipmaps = false;
-  return texture;
-}
 
 // "playing" says it runs, not that a frame has come out: drawn before one has,
 // the image was black for a frame or two.
@@ -138,7 +124,11 @@ function create(url: string): Entry {
   video.playsInline = true;
   video.preload = "auto";
   video.src = url.startsWith("/") ? url : `/${url}`;
-  const texture = videoTexture(video);
+  const texture = new THREE.VideoTexture(video);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
   const entry: Entry = { video, texture, playing: false, drawn: false, wanted: performance.now(), lent: false };
   video.addEventListener("playing", () => {
     entry.playing = true;

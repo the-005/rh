@@ -1,6 +1,8 @@
 /**
- * A video's loop and its film, one in terms of the other, for the moment a
- * clicked video goes from one to the other and back (video-way.ts).
+ * A video's loop and its film, one in terms of the other: a clicked video
+ * freezes, flies, and its film plays on from that moment once it's at full
+ * size; closed, the frame on screen flies home, and there the loop goes on (the
+ * owner's pick of three, 26 Dec).
  */
 import type { MediaItem } from "~/src/infinite-canvas/types";
 

@@ -2,7 +2,6 @@ import * as React from "react";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 import styles from "./style.module.css";
 import { type HomePicture, type LentPicture, lendPicture } from "./transition-origin";
-import { STANDS_STILL } from "./video-way";
 
 /**
  * Videos in the project strip, as approved in the Strip Video Bench (2 Nov,
@@ -59,7 +58,7 @@ const UI_IDLE_MS = 1200; // the controls fade this long after the last click or 
 export const UNFIT_PX = 40; // scrolling this far from a fitted video puts it back in the strip
 const MARGIN = 18; // the controls keep this far from the screen's edges
 
-// Taking over from the loop as it plays (?video=b, or a film that comes late): the film is sent this far
+// Taking over from the loop as it plays, where the film comes late: the film is sent this far
 // ahead of it and set off as the loop gets there, then runs a little faster or
 // slower, unseen, until the two are this close.
 const AHEAD_S = 0.4;
@@ -120,10 +119,10 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
   const [uiOn, setUiOn] = React.useState(false);
   const idle = React.useRef(0);
   const seeking = React.useRef(false);
-  // The clicked video on its way in, until its film shows; and,
-  // from then until the strip is up, whether the film plays on already.
-  const carry = React.useRef<{ lent: LentPicture; follows: boolean; up: HTMLElement[]; landed: boolean; stop: () => void } | null>(null);
-  const goesOn = React.useRef(false);
+  // The clicked video on its way in, until its film shows.
+  const carry = React.useRef<{ lent: LentPicture; pic: HTMLCanvasElement | null; landed: boolean; full: boolean; stop: () => void } | null>(null);
+  // Which video plays is worked out again.
+  const [, choose] = React.useReducer((n: number) => n + 1, 0);
   // Closing: what plays from here on is settled (quiet).
   const closing = React.useRef(false);
   const vui = React.useRef<HTMLFieldSetElement>(null);
@@ -156,15 +155,17 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
   React.useEffect(() => {
     const f = fit.current;
     if (closing.current) return;
-    if (active) goesOn.current = false;
-    const playing = !active ? (goesOn.current ? 0 : null) : f ? f.k : PHONE ? nearest : items[current]?.type === "video" ? current : null;
+    const playing = !active ? null : f ? f.k : PHONE ? nearest : items[current]?.type === "video" ? current : null;
     const next = active ? items.findIndex((item, k) => k > Math.max(current, playing ?? 0) && item.type === "video") : -1;
     items.forEach((item, k) => {
       if (item.type !== "video") return;
       const v = els.current[k];
       if (!v) return;
-      // Still arriving: it finds its place by itself (arrive).
-      if (k === 0 && carry.current && (carry.current.follows || !active)) return;
+      // Its film isn't up yet: arrive sees to it.
+      if (k === 0 && carry.current) {
+        carry.current.full ||= active;
+        return;
+      }
       if (k === playing) {
         load(k, "auto");
         if (v.paused && !userPaused.current.has(k)) v.play().catch(() => {});
@@ -266,14 +267,17 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       v.style.transition = "";
       dropCarry();
       lendPicture(null);
+      choose();
     });
   };
 
   /**
-   * The clicked video on its way in. Its film goes to the moment of the picture
-   * that was clicked: `lent`, the loop as it stands or plays (video-way.ts), or
-   * without it the still, which is the loop's first frame. It plays from the
-   * landing on, through the wave and the zoom.
+   * The clicked video on its way in: it stands still on the frame that was
+   * clicked, through the flight, the wave and the zoom, and its film plays on
+   * from there at full size, as the videos of the strip do. `lent` is its loop,
+   * paused on that frame; without it, its still was clicked, the loop's first.
+   * Where the film isn't there by then, on a slow connection, the loop plays on
+   * from the frame instead and the film takes over from it unseen.
    */
   const arrive = (lent: LentPicture | null) => {
     const v = els.current[0];
@@ -287,9 +291,9 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     let raf = 0;
     const c = {
       lent,
-      follows: !STANDS_STILL && lent.picture instanceof HTMLVideoElement,
-      up: [] as HTMLElement[],
+      pic: null as HTMLCanvasElement | null,
       landed: false,
+      full: false,
       stop: () => {
         cancelAnimationFrame(raf);
         v.playbackRate = 1;
@@ -315,7 +319,10 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     const chase = (now: number) => {
       if (done) return;
       raf = requestAnimationFrame(chase);
-      if (c.landed) since ||= now;
+      since ||= now;
+      // The frame in the strip follows the loop. (Not the loop itself: put into
+      // the page, Safari sets it back to its beginning.)
+      if (c.pic && picture instanceof HTMLVideoElement) c.pic.getContext("2d")?.drawImage(picture, 0, 0, c.pic.width, c.pic.height);
       if (!due) return aim();
       if (v.paused) {
         if (performance.now() < due - 30) return;
@@ -330,68 +337,43 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
       }
       if (v.readyState < 3) return;
       const off = v.currentTime - lent.at();
-      if (Math.abs(off) <= TOGETHER_S || (since && now - since > CHASE_MOST_MS)) {
+      if (Math.abs(off) <= TOGETHER_S || now - since > CHASE_MOST_MS) {
         v.playbackRate = 1;
-        goesOn.current = true;
         takeOver();
       } else if (Math.abs(off) > LOST_S) aim();
       else v.playbackRate = Math.min(1.5, Math.max(0.5, 1 - off * 4));
     };
     const { picture } = lent;
-    if (picture instanceof HTMLVideoElement) {
-      // The loop itself, in the strip: what the gallery's image shows is this video.
-      picture.className = styles.video;
-      picture.style.transition = "none";
-      v.before(picture);
-      c.up.push(picture);
-    }
-    if (!c.follows) {
-      let there = false;
-      seek(v, lent.at(), () => {
-        there = true;
-      });
-      const wait = () => {
-        if (done) return;
-        raf = requestAnimationFrame(wait);
-        if (!c.landed) return;
-        if (there && v.readyState >= 2) {
-          goesOn.current = true;
-          takeOver();
-          v.play().catch(() => {});
-        } else if (picture instanceof HTMLVideoElement) {
-          // The film isn't here yet, on a slow connection: the loop goes on
-          // instead, and the film takes over from it as it plays.
-          cancelAnimationFrame(raf);
-          c.follows = true;
-          picture.play().catch(() => {});
-          raf = requestAnimationFrame(chase);
-        }
-      };
+    let there = false;
+    seek(v, lent.at(), () => {
+      there = true;
+    });
+    const wait = () => {
+      if (done) return;
       raf = requestAnimationFrame(wait);
-      return;
-    }
-    raf = requestAnimationFrame(chase);
+      if (!c.landed) return;
+      if (there && v.readyState >= 2) takeOver();
+      else if (c.full && picture instanceof HTMLVideoElement) {
+        cancelAnimationFrame(raf);
+        picture.play().catch(() => {});
+        raf = requestAnimationFrame(chase);
+      }
+    };
+    raf = requestAnimationFrame(wait);
   };
 
   /** The page takes over from the gallery's image: what was clicked is up in the strip too. */
   const landed = () => {
     const c = carry.current;
     const v = els.current[0];
-    if (!v || c?.landed) return;
-    // Its still was clicked: the film starts there.
-    if (!c) {
-      goesOn.current = true;
-      v.play().catch(() => {});
-      return;
-    }
+    if (!v || !c || c.landed) return;
     c.landed = true;
-    // The frame it's on, under the loop while that has yet to be drawn here.
+    // The frame it's on, which the film, or the loop, covers in its turn.
     const pic = c.lent.picture instanceof HTMLVideoElement ? frameOf(c.lent.picture) : c.lent.picture;
     pic.className = `${styles.video} ${styles.videoOn}`;
     pic.style.transition = "none";
-    (c.up[0] ?? v).before(pic);
-    for (const el of c.up) el.classList.add(styles.videoOn);
-    c.up.push(pic);
+    v.before(pic);
+    c.pic = pic;
   };
 
   const dropCarry = () => {
@@ -399,83 +381,49 @@ export function useStripVideos({ items, current, nearest, active, centre }: Opti
     if (!c) return;
     carry.current = null;
     c.stop();
-    for (const el of c.up) el.remove();
+    c.pic?.remove();
   };
 
   /** Turned back before it landed: the gallery's image has it again. */
   const turnBack = () => {
     dropCarry();
-    goesOn.current = false;
     quiet();
   };
 
-  /** Closing: every video but one going home stops, at once without sound, and
-   *  stays as it is on screen. */
-  const quiet = (but = -1) => {
+  /** Closing: every video stops, at once without sound, and stays as it is on screen. */
+  const quiet = () => {
     closing.current = true;
-    els.current.forEach((v, k) => {
-      if (!v) return;
+    for (const v of els.current) {
+      if (!v) continue;
       v.muted = true;
-      if (k !== but) v.pause();
-    });
+      v.pause();
+    }
     setUiOn(false);
   };
 
   /**
-   * Closing on slot k: every other video stops, and all sound. What the one
-   * there goes home as: the frame it's on, or (?video=b, unless it was paused)
-   * itself, playing on. Null for an image, or when its still is all that shows. `leave` takes
-   * it off the page.
+   * Closing on slot k: every video stops, and all sound. What the one there goes
+   * home as: the frame it's on. Null for an image, or when its still is all
+   * that shows. `leave` takes it off the page.
    */
   const goHome = (k: number): (Omit<HomePicture, "key"> & { rect: () => DOMRect; leave: () => void }) | { leave: () => void } | null => {
+    quiet();
     const v = els.current[k];
-    if (!v || items[k]?.type !== "video") {
-      quiet();
-      return null;
-    }
+    if (!v || items[k]?.type !== "video") return null;
     // Its film isn't up yet: the loop it came with goes back.
     if (k === 0 && carry.current) {
       const { picture } = carry.current.lent;
-      if (STANDS_STILL && picture instanceof HTMLVideoElement) picture.pause();
-      quiet();
+      if (picture instanceof HTMLVideoElement) picture.pause();
       return { leave: dropCarry };
     }
-    if (!v.classList.contains(styles.videoOn) || v.readyState < 2) {
-      quiet();
-      return null;
-    }
-    const plays = !STANDS_STILL && !v.paused;
-    quiet(plays ? k : -1);
+    if (!v.classList.contains(styles.videoOn) || v.readyState < 2) return null;
     const rect = () => v.getBoundingClientRect();
-    const hide = () => {
+    const leave = () => {
       v.style.transition = "none";
       v.style.opacity = "0";
     };
-    if (!plays) {
-      const at = v.currentTime;
-      const picture = frameOf(v, rect().width * (window.devicePixelRatio || 1));
-      return { item: items[k], picture, at: () => at, over: () => {}, rect, leave: hide };
-    }
-    // The page goes as it lands, and a video taken out of a page stops: it
-    // waits outside it, unseen, until the loop has taken over.
-    const wings = document.createElement("div");
-    wings.className = styles.wings;
-    return {
-      item: items[k],
-      picture: v,
-      at: () => v.currentTime,
-      over: () => {
-        v.pause();
-        v.removeAttribute("src");
-        v.load();
-        wings.remove();
-      },
-      rect,
-      leave: () => {
-        document.body.append(wings);
-        wings.append(v);
-      },
-    };
+    const picture = frameOf(v, rect().width * (window.devicePixelRatio || 1));
+    return { item: items[k], picture, at: v.currentTime, rect, leave };
   };
 
   // Each frame while there are controls: lay them across the video's visible

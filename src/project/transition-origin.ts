@@ -274,8 +274,9 @@ export function holdTransition(): void {
 
 /**
  * A video between the gallery and its project page: on the way in, the loop
- * that was clicked, on loan to the page until the film shows; on the way home,
- * the film, which its image keeps until its loop plays there.
+ * that was clicked, standing still, on loan to the page until the film shows;
+ * on the way home, the frame it was closed on, which its image keeps until its
+ * loop plays there.
  */
 export interface LentPicture {
   key: string;
@@ -288,11 +289,9 @@ export interface LentPicture {
 export interface HomePicture {
   key: string;
   item: MediaItem;
-  picture: HTMLCanvasElement | HTMLVideoElement;
+  picture: HTMLCanvasElement;
   /** Where in the film it is, in seconds. */
-  at: () => number;
-  /** Nobody shows it any more. */
-  over: () => void;
+  at: number;
   /** The gallery's, once it draws it. */
   texture?: Texture;
 }
@@ -310,7 +309,6 @@ const takeBackLater = () =>
   }, 0);
 export function setHomePicture(picture: HomePicture | null): void {
   homePicture?.texture?.dispose();
-  homePicture?.over();
   homePicture = picture;
 }
 export function getHomePicture(key: string): HomePicture | null {

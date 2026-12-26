@@ -26,7 +26,6 @@ import {
   takeSwapWaiter,
 } from "~/src/project/transition-origin";
 import { filmTime, loopTime } from "~/src/project/film-time";
-import { STANDS_STILL } from "~/src/project/video-way";
 import { type FrameClock, frameClock } from "~/src/frame-clock";
 import { backgroundOf, getSettings, subscribeSettings } from "~/src/settings/store";
 import { previewsMayPlay } from "~/src/splash/hold";
@@ -428,8 +427,7 @@ function MediaPlane({
           // The video's loop gets ready to go on from there as it lands.
           const home = getHomePicture(regKey);
           if (home && loopUrl) {
-            const moving = home.picture instanceof HTMLVideoElement && !home.picture.paused;
-            readyPreview(loopUrl, loopTime(home.item, home.at() + (moving ? heroTw.durationMs / 1000 : 0)));
+            readyPreview(loopUrl, loopTime(home.item, home.at));
           }
           if (COME) {
             placed.come = 1;
@@ -477,7 +475,7 @@ function MediaPlane({
       if (run.mode === "in") run.to = slotNow();
 
       // Flying to or from the project page: the still, which the page shows;
-      // a video, its loop or its film, as it stands or plays.
+      // a video, the frame it was clicked or closed on.
       const home = run.mode === "out" ? getHomePicture(regKey) : null;
       if (home) home.texture ??= pictureTexture(home.picture);
       const lent = getLentPicture();
@@ -615,8 +613,8 @@ function MediaPlane({
         wantPreview(loopUrl, (state.opacity * displayScale.y) / distance);
       }
       // Standing still (the index opens, or four others play) it keeps the
-      // frame it's on. A film that has just come home plays on there until the
-      // loop does.
+      // frame it's on. A film that has just come home, the frame it was closed
+      // on, until the loop plays there.
       else if (may) keepPreview(loopUrl);
       const home = getHomePicture(regKey);
       if (home) giveBackPreview(loopUrl);
@@ -714,15 +712,14 @@ function MediaPlane({
 
           e.stopPropagation();
           stageTransitionSource(regKey);
-          // The video that's clicked goes as it is, standing still or playing
-          // on (video-way.ts): its loop is the page's until the film shows.
+          // The video that's clicked stands still from here on, on the frame
+          // it's on: its loop is the page's until the film shows.
           const preview = loopUrl;
           const showing = (mesh.material as THREE.MeshBasicMaterial).map;
           const home = getHomePicture(regKey);
           const video = preview && showing === previewTexture(preview, true) ? lendPreview(preview) : null;
           if (video && preview) {
-            if (STANDS_STILL) video.pause();
-            else if (video.paused) video.play().catch(() => {});
+            video.pause();
             lendPicture({
               key: regKey,
               item: media,
@@ -731,9 +728,9 @@ function MediaPlane({
               giveBack: () => giveBackPreview(preview),
             });
           } else if (home && showing === home.texture) {
-            // Just home, and its loop isn't playing yet: the film's own picture.
+            // Just home, and its loop isn't playing yet: the frame it came with.
             const { picture, at } = home;
-            lendPicture({ key: regKey, item: media, picture, at: (later = 0) => at() + later, giveBack: () => {} });
+            lendPicture({ key: regKey, item: media, picture, at: () => at, giveBack: () => {} });
           }
           onMediaClick(media, getMeshScreenRect(mesh, e.camera));
         }}
