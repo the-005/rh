@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project info and dark mode</title>
+<meta name="claude:search" content="A try-out page for two design questions on a photography portfolio site: how a project shows its name, kind, year and credits on its own page, and which greys dark mode uses. Three working versions of the project page and three sets of dark colours to compare, on a laptop and a phone, with contrast figures and a recommendation.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111);--ink:light-dark(#111,#e6e6e6);--soft:light-dark(#666,#a0a0a0);--line:light-dark(#d4d4d4,#3a3a3a);--field:light-dark(#f1f1f1,#1c1c1c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 24px 96px}
+h1,h2,h3{font-weight:500;margin:0;line-height:1.08;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,48px);letter-spacing:-.02em}
+h2{font-size:clamp(28px,3.6vw,38px);letter-spacing:-.015em}
+h3{font-size:18px;line-height:1.3}
+p{margin:0;max-width:66ch}
+.lead{margin-top:12px;color:var(--soft)}
+section{margin-top:72px;border-top:1px solid var(--line);padding-top:20px}
+section:first-of-type{margin-top:32px}
+.bar{display:flex;flex-wrap:wrap;column-gap:28px;margin:18px 0 10px}
+.set{display:flex;flex-wrap:wrap;align-items:center;column-gap:16px}
+.set>span{color:var(--soft)}
+button{font:inherit;color:var(--soft);background:none;border:0;padding:0;min-height:44px;min-width:28px;cursor:pointer;text-align:left}
+button:hover{color:var(--ink)}
+button[aria-pressed=true]{color:var(--ink);text-decoration:underline;text-underline-offset:.35em}
+button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.stage{position:relative;overflow:hidden;background:var(--field);border:1px solid var(--line)}
+.stage.phone{border:0;background:none}
+.stage iframe,.stage img{display:block;border:0;transform-origin:0 0;position:absolute;top:0;left:0;background:var(--field)}
+.stage.phone iframe,.stage.phone img{outline:1px solid var(--line)}
+.say{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 48px;margin-top:20px}
+.say h3{margin-bottom:6px}
+dl{margin:0;display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:8px 16px}
+dt{color:var(--soft)}dd{margin:0;max-width:62ch}
+.pick{margin-top:32px;padding:20px 0 0;border-top:1px solid var(--line);display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:8px 16px}
+.pick b{font-weight:500}
+.crops{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:28px}
+figure{margin:0}figcaption{margin-top:8px;color:var(--soft);font-size:14px}
+.crops img{display:block;width:100%;aspect-ratio:380/290;object-fit:cover;object-position:0 0}
+table{border-collapse:collapse;width:100%;margin-top:28px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;font-weight:400;padding:9px 0 9px 12px;border-top:1px solid var(--line);vertical-align:top}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+thead th{color:var(--soft);border-top:0}
+td.low{font-weight:500;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:.3em}
+.note{margin-top:14px;color:var(--soft);font-size:14px}
+ol{margin:16px 0 0;padding-left:1.3em;max-width:66ch}li{margin:10px 0}
+@media(max-width:760px){main{padding:20px 18px 72px}section{margin-top:56px}.say,.pick{grid-template-columns:minmax(0,1fr)}.pick{gap:4px}dl{grid-template-columns:minmax(0,1fr);gap:2px}dd{margin-bottom:10px}.crops{grid-template-columns:minmax(0,1fr);max-width:380px}th,td{padding-left:8px;font-size:14px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Project info and dark mode</h1>
+<p class="lead">Two tickets to try and pick from. The frames below run the site’s own pages: scroll, drag and hold in them as you would on the site. None of this is on the site itself. The letters are Helvetica Neue here, not the site’s own font.</p>
+
+<section id="info">
+<h2>How does a project say what it is?</h2>
+<p class="lead">The ticket asks how name, kind, year and credits show on the project page. Three ways, with Heliot Emil. Dark shows them with the clearer greys from the second half of this page.</p>
+<div class="bar" id="info-bar"></div>
+<div class="stage" id="info-stage"></div>
+<div class="say"><div><h3 id="info-name"></h3><p id="info-feel"></p></div><dl id="info-facts"></dl></div>
+<div class="pick"><b>I’d pick A</b><p>Nothing ever lies on a picture, the longest texts I tried fit, nobody has to find a button, and the strip gets an ending where it now just stops. If you want the name at the start too, A and C could be used together.</p></div>
+</section>
+
+<section id="dark">
+<h2>In dark mode the greys are too dark to read</h2>
+<p class="lead">The ticket asks for better greys, lines and hover states. Kind, year and credits are 2.5 to 1 against the ground, where 4.5 is the usual minimum for small text. Point at a row, and the others drop to 1.5.</p>
+<div class="bar" id="dark-bar"></div>
+<div class="stage" id="dark-stage"></div>
+<div class="say"><div><h3 id="dark-name"></h3><p id="dark-feel"></p></div><p class="note" id="dark-note"></p></div>
+<div class="crops" id="crops"></div>
+<table>
+<thead><tr><th>Contrast with the ground</th><th>Today</th><th>A</th><th>B</th><th>On white</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p class="note">Measured on the site’s pages. Underlined: hard to read, or out of place. Two more things A and B put right: while Research’s pictures load, their places are bright white boxes on the dark page, and the outline that shows the slider is selected by keyboard can’t be seen at all.</p>
+<div class="pick"><b>I’d pick A</b><p>It puts right everything underlined above and leaves the ground and the names as they are. B is calmer, but on pure black the dark pictures lose their edges and run into the page.</p></div>
+</section>
+
+<section id="pick">
+<h2>What to pick</h2>
+<ol>
+<li>Project info: A, B, C, or A and C together.</li>
+<li>Dark mode: as today, A or B.</li>
+<li>On white, kind, year and credits are weak too: 2.8 to 1. Should they get darker as well, or stay as light as they are?</li>
+</ol>
+</section>
+</main>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const small = innerWidth < 760;
+const INFO = {
+  a: { name: "A. At the end of the strip", feel: "Like the end of a film: you scroll past the last picture into a quiet page that says what it was and who made it.", facts: [["Long name", "Wraps beside the year. On a phone the end grows taller with the text, and the last picture always stays in view."], ["1 to 6 credits", "One line each; all six fit on every screen tried, a sideways phone too."], ["On pictures", "Never. The text stands on the page’s own ground."], ["Dark mode", "Works as on white, once the greys are clearer."], ["Against it", "You see it only after the last picture, and PR-01 has 53. It also changes your rule that the strip ends on its last picture. Closing still takes that last picture home."]] },
+  b: { name: "B. Behind the word Info", feel: "Like pulling the index’s row over the project: one word beside the ×, always there, and a click, a scroll or Escape puts it away.", facts: [["Long name", "Wraps to two lines in its column, as on the index."], ["1 to 6 credits", "One line each; a long role or name wraps in its half."], ["On pictures", "The strip fades almost into the page behind it, so the text reads the same over a dark and a light picture."], ["Dark mode", "The strip fades further than on white, or bright pictures drown the roles."], ["Against it", "One more word standing on the pictures, and nobody learns the name without a click."]] },
+  c: { name: "C. With the whole strip", feel: "Like a label under a contact sheet: it comes in with the small pictures, leaves as they grow, and is back whenever you hold or pinch the strip.", facts: [["Long name", "Has half the row’s width on a laptop. On a phone it takes three lines beside the column."], ["1 to 6 credits", "All fit, on a phone with each name under its role."], ["On pictures", "Never. It stands under the row, or on either side of the column."], ["Dark mode", "Works as on white, once the greys are clearer."], ["Against it", "It shows for 1.2 to 2.5 seconds as a project opens, enough for the name and not for six credits. After that only a hold brings it back, and nothing tells people they can."]] },
+};
+const DARK = {
+  today: { name: "Today", feel: "The names read well, but the greys sink into the page, and when you point at a row the rest of the index nearly goes out." },
+  a: { name: "A. Same ground, clearer greys", feel: "The dark mode you know with the lights a little up: each grey is brighter, the names and the ground stay as they are." },
+  b: { name: "B. Black, with softer text", feel: "A dark room: the splash’s black everywhere, the text turned down, and the pictures the only light." },
+};
+const CONTRAST = [
+  ["Kind, year, credits", 2.5, 5.6, 5.7, 2.8, "1"],
+  ["Rows you’re not on, and “+2”", 1.5, 2.7, 2.6, 1.9, "1"],
+  ["× on a project", 4.0, 6.7, 5.0, 3.4, "1"],
+  ["Menu words at rest", 4.8, 6.7, 5.0, 4.0, ""],
+  ["Names", 13.9, 13.9, 12.6, 18.9, ""],
+  ["Research: the slider’s line (too bright)", 9.8, 2.7, 2.4, 1.9, "1"],
+];
+$("rows").innerHTML = CONTRAST.map(([n, t, a, b, w, low]) => `<tr><td>${n}</td><td${low ? ' class="low"' : ""}>${t.toFixed(1)}</td><td>${a.toFixed(1)}</td><td>${b.toFixed(1)}</td><td>${w.toFixed(1)}</td></tr>`).join("");
+$("crops").innerHTML = ["today", "a", "b"].map((s) => `<figure><img src="shots/crop-${s}.jpg" alt="The index in dark mode, ${DARK[s].name}"><figcaption>${DARK[s].name}, close up: pointing at Heliot Emil</figcaption></figure>`).join("");
+
+const info = { way: "a", device: small ? "phone" : "laptop", theme: "light", name: "short", credits: "3", start: "0" };
+const dark = { page: "index", set: "today", device: small ? "phone" : "laptop" };
+
+// The site's page as big as its real window, scaled to the room there is.
+const SIZE = { laptop: [1440, 900], phone: [390, 760] };
+const fit = (stage, el, [w, h]) => {
+  const phone = stage.classList.contains("phone");
+  const room = stage.clientWidth;
+  const k = phone ? Math.min(1, (room - 40) / w) : room / w;
+  el.style.cssText = `width:${w}px;height:${h}px;transform:scale(${k});left:${phone ? (room - w * k) / 2 : 0}px`;
+  stage.style.height = `${Math.round(h * k) + 2}px`;
+};
+const put = (stage, el, device, size = SIZE[device]) => {
+  stage.classList.toggle("phone", device === "phone");
+  stage.replaceChildren(el);
+  stage.refit = () => fit(stage, el, size);
+  stage.refit();
+};
+const page = (hash, title) => Object.assign(document.createElement("iframe"), { src: `app.html#${new URLSearchParams(hash)}`, title });
+
+const drawInfo = () => {
+  const way = INFO[info.way];
+  $("info-name").textContent = way.name;
+  $("info-feel").textContent = way.feel;
+  $("info-facts").innerHTML = way.facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  const hash = { page: "project", info: info.way, theme: info.theme, name: info.name, credits: info.credits, start: info.start, do: { a: "end", b: "info", c: "" }[info.way] };
+  if (info.theme === "dark") hash.dark = "a";
+  put($("info-stage"), page(hash, `The project page, ${way.name}`), info.device);
+};
+const drawDark = () => {
+  $("dark-name").textContent = DARK[dark.set].name;
+  $("dark-feel").textContent = DARK[dark.set].feel;
+  $("dark-note").textContent = { index: dark.device === "phone" ? "The index works in the frame: tap a row." : "The index works in the frame: point at the rows, click one to play it.", gallery: "A picture of the gallery, the same moment in all three.", project: "A picture of a project while its strip is held: the only moment its ground shows.", research: "A picture of Research." }[dark.page];
+  if (dark.page === "index") {
+    const hash = { page: "index", theme: "dark" };
+    if (dark.set !== "today") hash.dark = dark.set;
+    put($("dark-stage"), page(hash, `The index, ${DARK[dark.set].name}`), dark.device);
+  } else {
+    const file = { gallery: "gallery", project: "whole", research: "researchin" }[dark.page];
+    put($("dark-stage"), Object.assign(new Image(), { src: `shots/${file}-${dark.set}-${dark.device}.jpg`, alt: `${dark.page} in dark mode, ${DARK[dark.set].name}` }), dark.device, dark.device === "phone" ? [390, 844] : SIZE.laptop);
+  }
+};
+
+const bar = (el, state, draw, groups, again) => {
+  el.innerHTML = groups.map(([key, label, options]) => `<div class="set" role="group" aria-label="${label || key}">${label ? `<span>${label}</span>` : ""}${options.map(([v, t]) => `<button type="button" id="${el.id}-${key}-${v}" data-k="${key}" data-v="${v}">${t}</button>`).join("")}</div>`).join("") + (again ? `<button type="button" id="${el.id}-again">Open again</button>` : "");
+  const mark = () => { for (const b of el.querySelectorAll("[data-k]")) b.setAttribute("aria-pressed", String(state[b.dataset.k] === b.dataset.v)); };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.k) state[b.dataset.k] = b.dataset.v;
+    mark();
+    draw();
+  });
+  mark();
+  draw();
+};
+bar($("info-bar"), info, drawInfo, [
+  ["way", "", [["a", "A. At the end"], ["b", "B. Info"], ["c", "C. With the whole strip"]]],
+  ["device", "", [["laptop", "Laptop"], ["phone", "Phone"]]],
+  ["theme", "", [["light", "Light"], ["dark", "Dark"]]],
+  ["name", "Name", [["short", "short"], ["long", "long"]]],
+  ["credits", "Credits", [1, 2, 3, 4, 5, 6].map((n) => [String(n), String(n)])],
+  ["start", "Opens on", [["0", "a light picture"], ["8", "a dark one"]]],
+], true);
+bar($("dark-bar"), dark, drawDark, [
+  ["set", "", [["today", "Today"], ["a", "A. Clearer greys"], ["b", "B. Black"]]],
+  ["page", "", [["index", "Index"], ["gallery", "Gallery"], ["project", "Project"], ["research", "Research"]]],
+  ["device", "", [["laptop", "Laptop"], ["phone", "Phone"]]],
+]);
+let width = innerWidth;
+addEventListener("resize", () => { if (innerWidth === width) return; width = innerWidth; $("info-stage").refit(); $("dark-stage").refit(); });
+}
+</script>
+</body>
+</html>
