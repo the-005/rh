@@ -123,8 +123,11 @@ const JOIN_AFTER_MS = 120;
 /** Longest side of the copy the page starts each image on (`midUrl`,
  *  scripts/prepare-work.ts). It was the 1000px canvas copy until 2 Nov. */
 const START_COPY_PX = 1500;
-/** Full-size upgrades after the zoom run this many at a time, in strip order. */
+/** Full-size upgrades after the zoom run this many at a time… */
 const UPGRADE_CONCURRENCY = 2;
+/** …for the images around the one you're on, this many ahead and behind. */
+const UPGRADE_AHEAD = 10;
+const UPGRADE_BEHIND = 4;
 /** Longest the zoom waits for those decodes. */
 const DECODE_WAIT_MS = 1000;
 /** On a direct link the page stays blank until the row's images have loaded,
@@ -945,28 +948,44 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   }, [arriving, settled, viewport]);
 
   // After the zoom, the images that started as their 1500px copy, and that the
-  // strip shows bigger than it, are upgraded to full size in strip order, a
-  // couple at a time. Each is swapped in only once it's loaded and decoded, so
-  // it just turns sharper: same size, no flash.
+  // strip shows bigger than it, are upgraded to full size, a couple at a time,
+  // the nearest first, ahead before behind. Each is swapped in only once it's
+  // loaded and decoded, so it just turns sharper: same size, no flash. One that
+  // can't be loaded stays as it is. Until 26 Dec all of them came, from the
+  // first to the last: PR-01's 53 were 39MB on a laptop, looked at or not.
+  const fullRef = React.useRef({ asked: new Set<number>(), running: 0, gone: false });
   React.useEffect(() => {
     if (!settled) return;
-    let canceled = false;
-    const queue = images.map((_, k) => k).filter((k) => !startsFull[k] && needsFull[k]);
-    const work = async () => {
-      for (let k = queue.shift(); k !== undefined && !canceled; k = queue.shift()) {
-        const full = new Image();
-        full.src = `/${images[k].url}`;
-        await full.decode().catch(() => {});
-        if (canceled) return;
-        const done = k;
-        setUpgraded((prev) => new Set(prev).add(done));
-      }
+    const full = fullRef.current;
+    full.gone = false;
+    const next = () => {
+      if (full.gone || full.running >= UPGRADE_CONCURRENCY) return;
+      const at = currentRef.current;
+      const far = (k: number) => (k >= at ? k - at : (at - k) * (UPGRADE_AHEAD / UPGRADE_BEHIND));
+      let k = -1;
+      for (let i = 0; i < images.length; i++)
+        if (!startsFull[i] && needsFull[i] && !full.asked.has(i) && far(i) <= UPGRADE_AHEAD && (k < 0 || far(i) < far(k))) k = i;
+      if (k < 0) return;
+      full.asked.add(k);
+      full.running++;
+      const img = new Image();
+      img.src = `/${images[k].url}`;
+      img
+        .decode()
+        .catch(() => {})
+        .then(() => {
+          full.running--;
+          if (full.gone) return;
+          if (img.naturalWidth) setUpgraded((prev) => new Set(prev).add(k));
+          next();
+        });
+      next();
     };
-    for (let i = 0; i < UPGRADE_CONCURRENCY; i++) work();
+    next();
     return () => {
-      canceled = true;
+      full.gone = true;
     };
-  }, [settled]);
+  }, [settled, current]);
 
   // Whatever the exit path, give the canvas back
   React.useEffect(() => releaseTransition, []);
