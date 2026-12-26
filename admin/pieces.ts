@@ -9,7 +9,9 @@
  * (the join between them and the restart give the loop its two cuts), placed a
  * quarter and three fifths of the way through; with cuts, each starts on the
  * first frame of a shot and stays inside it, up to 4 s each and 10 s in all;
- * with none, two 4 s pieces (shorter in a short video) at those same places.
+ * with none, two 4 s pieces (shorter in a short video) at those same places;
+ * where it cuts so fast that its shots can't hold them (PR-07, seven cuts a
+ * second), pieces of several shots, from one cut to another.
  * None begins on a black or white frame (26 Dec): it moves on to the first
  * frame there's something to see in, as the loop's first frame is also the
  * picture the gallery and the index show of the video.
@@ -52,14 +54,15 @@ function suggest(cuts: number[], duration: number, blanks: Piece[]): Piece[] {
       const s = clear(0) < duration - PIECE_MIN ? clear(0) : 0;
       return [{ s, e: Math.min(duration, s + PREVIEW_MAX) }];
     }
-    let last = 0;
-    return SUGGEST_AT.flatMap((f) => {
-      const wish = clear(Math.max(last, clamp(f * duration, 0, duration - len)));
-      // Black from here to the end: no piece.
-      if (duration - wish < PIECE_MIN) return [];
-      last = Math.min(wish + len, duration);
-      return [{ s: wish, e: last }];
-    });
+    const [a, b] = SUGGEST_AT.map((f) => clear(clamp(f * duration, 0, duration - len)));
+    // Black from here to the end: no piece.
+    const fits = (s: number, l: number) => (duration - s < PIECE_MIN ? [] : [{ s, e: Math.min(duration, s + l) }]);
+    if (b - a > len || b === a + len) return [...fits(a, len), ...fits(b, len)];
+    // Black until so late that the first runs into the second, and there would
+    // be no cut between them: both in what's left, apart.
+    const left = duration - a;
+    const l = Math.min(SUGGEST_LEN, left / 2.5);
+    return [...fits(a, l), ...fits(clear(a + SUGGEST_AT[1] * left), l)];
   }
   // A shot that opens on black begins where it's no longer that.
   const all = shots(cuts, duration)
@@ -73,6 +76,7 @@ function suggest(cuts: number[], duration: number, blanks: Piece[]): Piece[] {
     const pick = pool.filter((sh) => !picks.includes(sh)).sort((a, b) => Math.abs(a.s - target) - Math.abs(b.s - target))[0];
     if (pick) picks.push(pick);
   }
+  for (const f of SUGGEST_AT) if (picks.length < SUGGEST_AT.length) picks.push(...several(cuts, duration, clear, f * duration, picks));
   picks.sort((a, b) => a.s - b.s);
   let room = PREVIEW_MAX;
   return picks
@@ -82,6 +86,18 @@ function suggest(cuts: number[], duration: number, blanks: Piece[]): Piece[] {
       return { s: sh.s, e: sh.s + len };
     })
     .filter((p) => p.e - p.s >= PIECE_MIN);
+}
+
+/** A piece of several shots near `target`, clear of the others: from the first
+ *  frame of one to the last of another. None where there's no room. */
+function several(cuts: number[], duration: number, clear: (t: number) => number, target: number, taken: Piece[]): Piece[] {
+  const starts = [0, ...cuts].map(clear).filter((s) => !taken.some((p) => s >= p.s - 1e-6 && s < p.e - 1e-6));
+  for (const s of starts.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))) {
+    const room = Math.min(s + SUGGEST_LEN, ...taken.map((p) => (p.s > s ? p.s : Number.POSITIVE_INFINITY)), duration);
+    const e = cuts.filter((c) => c > s && c <= room + 1e-6).at(-1) ?? room;
+    if (e - s >= PIECE_MIN) return [{ s, e }];
+  }
+  return [];
 }
 
 /**
