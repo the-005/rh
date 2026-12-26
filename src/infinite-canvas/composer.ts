@@ -324,7 +324,7 @@ const TINY = 0.65;
 /** …and side by side when less than this lies between them, in halves of the screen's height. */
 const NEXT_TO = 1.3;
 /** …or this little in a row of three, once dragged. */
-const IN_A_ROW = 0.6;
+const IN_A_ROW = 0.75;
 /** One never makes three of those for longer than this many looks (LOOK). */
 const CROWDS = 2;
 /** A side covered less than this, as a share of the screen, is empty. */
