@@ -1407,6 +1407,49 @@ const letIn = (id: number) => (prev: Layer[]) =>
     : prev;
 const drop = (id: number) => (prev: Layer[]) => prev.filter((layer) => layer.id !== id);
 
+/** How long a video is up before its loop is fetched: one the cursor only passes keeps its still, the loop's first frame. */
+const LOOP_AFTER_MS = 150;
+
+/**
+ * A video's looping preview, over its still (the poster). Fetched once it has
+ * been up a moment, and given up as it goes: crossing PR-01's row used to
+ * download every one of its 29 loops to the end (26 Dec).
+ */
+function LoopLayer({
+  ref,
+  src,
+  ...props
+}: React.VideoHTMLAttributes<HTMLVideoElement> & { ref: (el: HTMLElement | null) => void; src: string }) {
+  const own = React.useRef<HTMLVideoElement>(null);
+  React.useEffect(() => {
+    const video = own.current;
+    if (!video) return;
+    const timer = window.setTimeout(() => {
+      video.src = src;
+      video.play().catch(() => {});
+    }, LOOP_AFTER_MS);
+    return () => {
+      window.clearTimeout(timer);
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [src]);
+  return (
+    <video
+      ref={(el) => {
+        own.current = el;
+        ref(el);
+      }}
+      {...props}
+      muted
+      loop
+      playsInline
+      preload="auto"
+    />
+  );
+}
+
 /**
  * Image changes crossfade, after Estudio Além (estudioalem.com), whose loop is
  * Swiper's `fade` effect: images stacked in one place, the incoming fading in
@@ -1524,7 +1567,7 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
     // standing in until the preview's first frame arrives.
     const preview = PREVIEWS.get(layer.src);
     return preview ? (
-      <video key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} autoPlay muted loop playsInline />
+      <LoopLayer key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} />
     ) : (
       <img key={layer.id} {...props} src={fileFor(layer.src)} alt="" decoding="async" />
     );
