@@ -338,6 +338,8 @@ const EMERGES = 420;
  *  long after the last. */
 const SCANT = 0.08;
 const NEEDED_AFTER_MS = 120;
+/** …but not for this long after a drag. */
+const DRAGGED_MS = 1600;
 /** One this tall fills an empty side (a share of what carries a view). */
 const FILLS = 0.4;
 /** A side empty for this long gets one. */
@@ -439,6 +441,8 @@ export class Composer {
   private restsSince: number | null = null;
   /** The view goes sideways, and nothing moves in depth to speak of. */
   private panning = false;
+  /** When it last did. */
+  private dragged = Number.NEGATIVE_INFINITY;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
   /** Which side of the middle is empty now (-1 or 1), if one is, and since when; and whether hardly anything is covered. */
@@ -528,6 +532,7 @@ export class Composer {
   look(eye: Eye, now: number, resting = false, held: Run | null = null, panning = false) {
     this.panning = panning;
     this.time = now;
+    if (panning) this.dragged = now;
     this.restsSince = resting ? (this.restsSince ?? now) : null;
     this.began ??= now;
     const shown: { run: Run; box: Box }[] = [];
@@ -678,7 +683,9 @@ export class Composer {
     }
     // Dragged in over the edge it comes with the drag: held back, it came up in the middle of the window.
     const slidesIn = this.panning && !run.inside;
-    if (!view.starting && !slidesIn && !needed && this.waits(this.time, run)) return 0;
+    // Just after a drag what it lacks waits its turn too: at once, three and four came together as it was scrolled on.
+    const dragged = this.time - this.dragged < DRAGGED_MS;
+    if (!view.starting && !slidesIn && (!needed || dragged) && this.waits(this.time, run)) return 0;
     run.came = this.time;
     this.comes(run, strength);
     return 0;
