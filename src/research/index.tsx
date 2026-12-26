@@ -8,7 +8,8 @@ import styles from "./style.module.css";
  * where the page opens (after screenshots of Mark Sommerfeld's grid and the
  * Makeup Archive: small images, a lot of white between them, each centred on
  * its row), and a waterfall of three columns (each image going into the
- * shortest column so far, so the order still reads left to right). Before
+ * shortest column so far, so the order still reads left to right), which start
+ * and end on one line. Before
  * that the notches were 7, 5 and 2 columns, all waterfalls (2 Nov), and before
  * that a free tile width from 50% to one image per row.
  *
@@ -52,13 +53,12 @@ const PHONE_SHEET_COLUMNS = 4;
 
 const WATERFALL_COLUMNS = 3;
 
-// On trial (26 Dec, the "row alignment" ticket: "columns hang from the top for
-// now; try them vertically centred?"): ?columns=centred, or ?columns=level, where
-// each column is as wide as it takes for all three to end on one line.
-const asked = new URLSearchParams(window.location.search).get("columns");
-const COLUMNS = asked === "centred" || asked === "level" ? asked : null;
-// Level: no column more than this much wider or narrower than a third. Few
-// images would need more, and then the columns stay equal, as today.
+// The columns are level at both ends (the owner's pick of three, 26 Dec: "I like
+// levels at both ends"; hanging from the top they ended up to 400px apart, and
+// centred neither edge was straight): each is as wide as it takes for all three
+// to end on one line.
+// No column more than this much wider or narrower than a third. Few images
+// would need more, and then the columns are equal and end where they end.
 const LEVEL_MOST = 0.12;
 
 // The move between the two views.
@@ -110,7 +110,7 @@ function layOut(items: Item[], mode: Mode, view: View) {
     heights[i] += snap((column * item.height) / item.width) + gap;
     return i;
   });
-  const level = COLUMNS === "level" ? levelWidths(items, columnOf, inner - (WATERFALL_COLUMNS - 1) * gap, gap) : [];
+  const level = levelWidths(items, columnOf, inner - (WATERFALL_COLUMNS - 1) * gap, gap);
   const isLevel = level.length > 0 && level.every((w) => Math.abs(w / column - 1) <= LEVEL_MOST);
   const widths = isLevel ? level.map(snap) : heights.map(() => column);
   const boxes = items.map((item, k) => ({ width: widths[columnOf[k]], height: snap((widths[columnOf[k]] * item.height) / item.width) }));
@@ -134,7 +134,6 @@ function layOut(items: Item[], mode: Mode, view: View) {
         if (count[i] > 1) place.y = snap(place.y + ((longest - ends[i]) * nth[i]++) / (count[i] - 1));
       }
     }
-    if (COLUMNS === "centred") for (const [k, place] of places.entries()) place.y = snap(place.y + (longest - ends[columnOf[k]]) / 2);
     return { boxes, places, height: top + longest - gap + bottom };
   }
 
