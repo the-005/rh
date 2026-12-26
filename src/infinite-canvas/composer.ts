@@ -69,6 +69,8 @@ export type Run = {
   flewBy?: { at: number; away: boolean };
   /** When it last stood behind another that slid over it. */
   gaveWay?: number;
+  /** Where the view was as it was last seen. */
+  from?: { x: number; y: number };
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
   fills?: boolean;
 };
@@ -321,6 +323,8 @@ const ALIKE = 2.8;
 const TINY = 0.65;
 /** …and side by side when less than this lies between them, in halves of the screen's height. */
 const NEXT_TO = 1.3;
+/** …or this little in a row of three, once dragged. */
+const IN_A_ROW = 0.6;
 /** One never makes three of those for longer than this many looks (LOOK). */
 const CROWDS = 2;
 /** A side covered less than this, as a share of the screen, is empty. */
@@ -338,8 +342,9 @@ const EMERGES = 420;
  *  long after the last. */
 const SCANT = 0.08;
 const NEEDED_AFTER_MS = 120;
-/** …but not for this long after a drag. */
-const DRAGGED_MS = 1600;
+/** …or this long just after a drag: three and four came together as it was scrolled on. */
+const DRAGGED_AFTER_MS = 250;
+const DRAGGED_MS = 2000;
 /** One this tall fills an empty side (a share of what carries a view). */
 const FILLS = 0.4;
 /** A side empty for this long gets one. */
@@ -404,6 +409,11 @@ export type Kind = "site" | "b" | "c" | "mix";
 export class Composer {
   runs: Run[] = [];
   scroll = 0;
+  /**
+   * Seen at a place the gallery was dragged away from: they go on through depth, and are there again as it's dragged
+   * back (wakes), but take no part meanwhile. Until 25 Dec they did, and crowded each new place out, more with every drag.
+   */
+  private asleep: Run[] = [];
   /** Changes whenever images are added or dropped. */
   version = 0;
   private near: Run[] = [];
@@ -441,8 +451,13 @@ export class Composer {
   private restsSince: number | null = null;
   /** The view goes sideways, and nothing moves in depth to speak of. */
   private panning = false;
-  /** When it last did. */
+  /** When it was last dragged. */
   private dragged = Number.NEGATIVE_INFINITY;
+  /** It moves sideways, scrolled or not; and where it was a frame ago. */
+  private glides = false;
+  private was: { x: number; y: number } | null = null;
+  /** It has been dragged: until then nothing here changes how it scrolls. */
+  private landed = false;
   /** Since when nothing has held the middle, not counting pans. */
   private bareSince: number | null = null;
   /** Which side of the middle is empty now (-1 or 1), if one is, and since when; and whether hardly anything is covered. */
@@ -522,7 +537,8 @@ export class Composer {
     if (!by) return;
     this.scroll += by;
     const tall = eye.halfY > eye.halfX;
-    for (const run of this.runs) run.depth += (tall ? run.y >= eye.y : run.x >= eye.x) ? by : -by;
+    for (const runs of [this.runs, this.asleep])
+      for (const run of runs) run.depth += (tall ? run.y >= eye.y : run.x >= eye.x) ? by : -by;
   }
 
   /**
@@ -533,6 +549,8 @@ export class Composer {
     this.panning = panning;
     this.time = now;
     if (panning) this.dragged = now;
+    this.glides = this.landed && this.was !== null && Math.hypot(eye.x - this.was.x, eye.y - this.was.y) > 0.15;
+    this.was = { x: eye.x, y: eye.y };
     this.restsSince = resting ? (this.restsSince ?? now) : null;
     this.began ??= now;
     const shown: { run: Run; box: Box }[] = [];
@@ -554,7 +572,10 @@ export class Composer {
         if (this.away(run, eye) !== run.flewBy.away) run.gaveWay = run.flewBy.at;
         run.flewBy = undefined;
       }
-      if (run.here) this.here++;
+      if (run.here) {
+        this.here++;
+        run.from = { x: eye.x, y: eye.y };
+      }
       const box = this.box(run, run.depth, eye.x, eye.y, eye);
       run.inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
       run.middle = inMiddle(box);
@@ -674,7 +695,8 @@ export class Composer {
     // Too late to come in: it's in plain sight by now, and nobody has seen it there before.
     // One the view needs, with a side empty or hardly anything there, comes at once, late or not.
     const lacks = this.scant || (this.empty !== 0 && run.side === this.empty);
-    const needed = lacks && !run.small && this.time - this.arrived[0] > NEEDED_AFTER_MS;
+    const wait = this.time - this.dragged < DRAGGED_MS ? DRAGGED_AFTER_MS : NEEDED_AFTER_MS;
+    const needed = lacks && !run.small && this.time - this.arrived[0] > wait;
     const late = !needed && !run.emerges && !view.starting && !run.rose && run.inside && !view.inFog && !run.seen;
     if (late && (this.panning || run.depth > run.whole * 1.15)) {
       run.out = true;
@@ -682,10 +704,8 @@ export class Composer {
       return 0;
     }
     // Dragged in over the edge it comes with the drag: held back, it came up in the middle of the window.
-    const slidesIn = this.panning && !run.inside;
-    // Just after a drag what it lacks waits its turn too: at once, three and four came together as it was scrolled on.
-    const dragged = this.time - this.dragged < DRAGGED_MS;
-    if (!view.starting && !slidesIn && (!needed || dragged) && this.waits(this.time, run)) return 0;
+    const slidesIn = (this.panning || this.glides) && !run.inside;
+    if (!view.starting && !slidesIn && !needed && this.waits(this.time, run)) return 0;
     run.came = this.time;
     this.comes(run, strength);
     return 0;
@@ -1080,6 +1100,7 @@ export class Composer {
   /** As if nothing had been composed yet. */
   private restart() {
     this.runs = [];
+    this.asleep = [];
     this.near = [];
     this.memory = [];
     this.thirds = [0, 0, 0];
@@ -1505,7 +1526,8 @@ export class Composer {
     eye: Eye,
     middle: boolean,
     hole = -1,
-    grown?: { at: number; side: number; h: number }
+    grown?: { at: number; side: number; h: number },
+    least = 0
   ): boolean {
     const scrolls = "scroll" in way;
     const from = scrolls || !middle ? at : Math.max(0, at - 120);
@@ -1527,7 +1549,8 @@ export class Composer {
         if (!run || hole < 0) return run;
         // It has to hold the middle just where nothing does.
         const { depth, x, y } = this.along(run, way, hole, eye);
-        return depth > this.nearest(run) && depth < FOCUS && inMiddle(this.box(run, depth, x, y, eye)) ? run : null;
+        const box = this.box(run, depth, x, y, eye);
+        return depth > this.nearest(run) && depth < FOCUS && inMiddle(box) && box.h >= least * this.rules.anchor ? run : null;
       },
       false,
       0,
@@ -1804,6 +1827,8 @@ export class Composer {
       cost += near;
       // Three of about one size side by side, large or small, looked the same everywhere (the owner, 25 Dec).
       if (alike) {
+        // Once dragged, one beside another that has a third beside it counts too: a row of three.
+        if (alike === 1 && this.landed && this.bunches(sample, box, eye, IN_A_ROW)) alike = 2;
         cost += alike > 1 ? 6 : 0.8;
         if (alike > 1 && ++crowd > CROWDS) return Number.POSITIVE_INFINITY;
       }
@@ -1905,13 +1930,22 @@ export class Composer {
       this.group = null;
       this.spares = 0;
       // What nobody has seen was composed for elsewhere.
-      this.runs = this.runs.filter((run) => run.seen);
+      const awake: Run[] = [];
+      for (const run of this.runs) {
+        if (!run.seen) continue;
+        if (pans && !run.here && this.leaves(run, eye, there) && !this.shows(run, run.depth, eye)) this.asleep.push(run);
+        else awake.push(run);
+      }
+      this.runs = awake;
+      if (this.asleep.length > MOST_RUNS) this.asleep.splice(0, this.asleep.length - MOST_RUNS);
       this.version++;
       // The landing itself is furnished; from there on it's composed for the scroll.
       this.done = { down: this.scroll, up: -this.scroll };
+      this.landed = true;
     }
     this.inSightOf = eye;
     if (!pans) return;
+    this.wakes(eye, there);
     // What's put there for the drag may show (show, aside): the scroll it was put there at is this one.
     this.restedAt = this.scroll;
     this.gather(there);
@@ -1925,6 +1959,35 @@ export class Composer {
     const long = Math.hypot(x, y);
     if (long > 1 && !over() && this.bringing(there) < this.atOnce) this.keepsMiddle({ x: x / long, y: y / long }, eye);
     this.bareSince = null;
+  }
+
+  /** Whether a drag, from here to where it lands, keeps clear of where the view was as this one was last seen. */
+  private leaves(run: Run, eye: Eye, there: Eye) {
+    if (!run.from) return false;
+    const x = there.x - eye.x;
+    const y = there.y - eye.y;
+    const along = clamp(((run.from.x - eye.x) * x + (run.from.y - eye.y) * y) / Math.max(x * x + y * y, 0.001), 0, 1);
+    return Math.hypot(eye.x + along * x - run.from.x, eye.y + along * y - run.from.y) > LANDS_ELSEWHERE;
+  }
+
+  /** Dragged back past where they were seen, they're there again: from beyond the window's edge, or out of the distance. */
+  private wakes(eye: Eye, there: Eye) {
+    if (!this.asleep.length) return;
+    const still = this.asleep.filter((run) => {
+      if (this.leaves(run, eye, there)) return true;
+      // Scrolled meanwhile it can stand in the middle of the window by now, near: there it would pop up.
+      const box = this.box(run, run.depth, eye.x, eye.y, eye);
+      if (run.depth > run.gone && run.depth < EMERGES && Math.abs(box.x) + box.w < 1 && Math.abs(box.y) + box.h < 1) return true;
+      // Its picture has been given to another meanwhile: that one goes, if nobody has seen it yet.
+      const other = this.runs.find((o) => o.picture === run.picture && Math.abs(o.depth) < 2 * LOST);
+      if (other?.seen) return true;
+      if (other) this.runs.splice(this.runs.indexOf(other), 1);
+      this.runs.push(run);
+      return false;
+    });
+    if (still.length === this.asleep.length) return;
+    this.asleep = still;
+    this.version++;
   }
 
   /**
@@ -1975,7 +2038,9 @@ export class Composer {
           if ((!view.middle && !inMiddle(box)) || this.bunches(view, box, there)) continue;
           const crowds = onward.some((v) => {
             const { depth: deep } = this.along(run, way, v.at, there);
-            return deep > this.nearest(run) && deep < FOCUS && this.bunches(v, this.box(run, deep, there.x, there.y, there), there);
+            return (
+              deep > this.nearest(run) && deep < FOCUS && this.bunches(v, this.box(run, deep, there.x, there.y, there), there)
+            );
           });
           if (!crowds) return run;
         }
@@ -1996,19 +2061,14 @@ export class Composer {
   }
 
   /** Whether it would make three alike side by side in this view, one next to the other (the owner, 25 Dec). */
-  private bunches(view: Sample, box: Box, eye: Eye) {
+  private bunches(view: Sample, box: Box, eye: Eye, nextTo = NEXT_TO) {
     const { anchor, carries } = this.rules;
     const all = [box, ...view.boxes.flatMap((b) => (b.close * FOCUS < 1 ? [] : [b.box]))];
     const next = (a: Box, b: Box) =>
-      Math.max((Math.abs(a.x - b.x) - a.w - b.w) * eye.halfX, (Math.abs(a.y - b.y) - a.h - b.h) * eye.halfY) <
-      NEXT_TO * eye.halfY;
+      Math.max((Math.abs(a.x - b.x) - a.w - b.w) * eye.halfX, (Math.abs(a.y - b.y) - a.h - b.h) * eye.halfY) < nextTo * eye.halfY;
     const alike = (a: Box, b: Box) => {
       const ratio = (a.w * a.h) / (b.w * b.h);
-      return (
-        (ratio < ALIKE && ratio > 1 / ALIKE) ||
-        Math.max(a.h, b.h) < TINY * anchor ||
-        Math.min(a.h, b.h) > carries
-      );
+      return (ratio < ALIKE && ratio > 1 / ALIKE) || Math.max(a.h, b.h) < TINY * anchor || Math.min(a.h, b.h) > carries;
     };
     const group = [box];
     for (const a of group) for (const b of all) if (!group.includes(b) && alike(a, b) && next(a, b)) group.push(b);
@@ -2018,7 +2078,8 @@ export class Composer {
   private keepsMiddle(way: { x: number; y: number }, eye: Eye) {
     for (let at = 14 + BESIDE_STEP; at <= BESIDE; at += BESIDE_STEP) {
       const view = this.sample(way, at + 10, eye);
-      if (!view.middle && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10)) return;
+      // No tiny one: they stayed on, three together, as it was scrolled on.
+      if (!view.middle && view.moving < this.rules.most && this.add(way, at + 10, eye, true, at + 10, undefined, TINY)) return;
     }
   }
 
