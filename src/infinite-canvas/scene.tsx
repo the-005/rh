@@ -1663,7 +1663,10 @@ function DrawsWhatChanged() {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh) return;
       const { map, opacity } = mesh.material as THREE.MeshBasicMaterial;
-      if ((map as THREE.VideoTexture | null)?.isVideoTexture) moving = true;
+      // A video says when it has a new frame (its texture's version), 24 or 30 a
+      // second; where the browser can't tell, every frame may be one.
+      const video = (map as THREE.VideoTexture | null)?.isVideoTexture ? (map?.image as HTMLVideoElement) : null;
+      if (video && !("requestVideoFrameCallback" in video)) moving = true;
       const at = mesh.parent ?? mesh;
       now.push(at.position.x + mesh.position.x, at.position.y + mesh.position.y, at.position.z + mesh.position.z);
       now.push(mesh.scale.x, mesh.scale.y, opacity, map?.id ?? 0, map?.version ?? 0, mesh.renderOrder, mesh.id);
