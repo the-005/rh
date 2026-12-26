@@ -175,6 +175,18 @@
   opacity: 1;
 }
 
+/* A film that plays on as it flies home (?video=b), after the page is gone. */
+.wings {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .fitted {
   z-index: 2;
 }

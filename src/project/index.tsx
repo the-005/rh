@@ -8,6 +8,7 @@ import {
   beginHeroTween,
   clearPendingTransition,
   getHeroScreenRect,
+  getLentPicture,
   getPendingTransition,
   hideTransitionSource,
   holdTransition,
@@ -15,9 +16,11 @@ import {
   releaseTransition,
   returnCanvas,
   setCanvasPaused,
+  setHomePicture,
   swapTransitionSource,
 } from "./transition-origin";
 import styles from "./style.module.css";
+import { VIDEO_WAY } from "./video-way";
 import { useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
 import { getSettings } from "~/src/settings/store";
@@ -172,6 +175,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // What was clicked, kept from the first render; cleared from the module-level
   // store once the page is up.
   const transitionRef = React.useRef(getPendingTransition());
+  // The video that was clicked, as it shows in the gallery (?video=a, b).
+  const lentRef = React.useRef(getLentPicture());
   React.useEffect(clearPendingTransition, []);
   // Opened from the canvas, a plane flies in; opened by its link, nothing does.
   const flew = Boolean(transitionRef.current?.sourceKey);
@@ -758,9 +763,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         riseIn(all().filter((el) => el !== hero));
       };
 
+      videos.arrive(lentRef.current);
       const reveal = () => {
         requestAnimationFrame(() => {
           if (canceled || closingRef.current) return;
+          videos.landed();
           hero.style.transition = "none";
           hero.style.opacity = "";
           // Two frames of overlap before dropping the plane: the DOM image must
@@ -798,6 +805,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       // If the plane never arrives (edge: it unmounted), force the end state.
       const failSafe = setTimeout(() => {
         if (closingRef.current) return;
+        videos.landed();
         hero.style.transition = "";
         hero.style.opacity = "";
         handedRef.current = true;
@@ -810,6 +818,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
       return () => {
         canceled = true;
+        videos.dropCarry();
         handedRef.current = false;
         clearTimeout(failSafe);
         setCanvasPaused(false);
@@ -1008,7 +1017,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const fadeClose = () => {
     closingRef.current = true;
     waitingRef.current = false;
-    videos.hideAll();
+    // Its still showed through as it faded (?video=a, b don't).
+    if (VIDEO_WAY) videos.quiet();
+    else videos.hideAll();
     releaseTransition();
     const overlay = overlayRef.current;
     if (overlay) {
@@ -1044,6 +1055,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     closingRef.current = true;
     // The page's copy may just have come up over the plane.
     if (heroImgRef.current) heroImgRef.current.style.opacity = "0";
+    videos.turnBack();
     beginHeroTween(sourceKey, from, FLIGHT_MS, landed, "out");
     after(CANVAS_RETURN_MS, returnCanvas);
     after(FLIGHT_MS + 400, landed);
@@ -1083,7 +1095,10 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     }
     const sourceKey = t.sourceKey;
     closingRef.current = true;
-    videos.hideAll();
+    const video = videos.goHome(k0);
+    if (!video) videos.hideAll();
+    if (video && "picture" in video) setHomePicture({ ...video, key: sourceKey });
+    else setHomePicture(null);
     setCanvasPaused(false);
     // Stop the strip wherever it is.
     stopScroll();
@@ -1102,7 +1117,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const flyHome = () => {
       if (!waitingRef.current) return;
       waitingRef.current = false;
-      const r = hero.getBoundingClientRect();
+      // A video fitted to the screen is smaller than its place in the strip.
+      const r = video && "rect" in video ? video.rect() : hero.getBoundingClientRect();
+      video?.leave();
       // Setting the tween before un-hiding means the plane never draws a frame
       // at its old pin.
       beginHeroTween(
@@ -1316,7 +1333,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
                 poster={`/${img.midUrl}`}
                 // Fitted: longer than the window along the strip, it scales down to fit it.
                 style={videos.fitted === k && lengths[k] > mainLen ? { transform: `scale(${mainLen / lengths[k]})` } : undefined}
-                onPlaying={(e) => e.currentTarget.classList.add(styles.videoOn)}
+                onPlaying={() => videos.playing(k)}
               />
             )}
           </div>

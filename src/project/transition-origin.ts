@@ -1,3 +1,4 @@
+import type { Texture } from "three";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 
 export interface TransitionRect {
@@ -271,6 +272,55 @@ export function holdTransition(): void {
   settle();
 }
 
+/**
+ * A video between the gallery and its project page (?video=a, b): on the way
+ * in, the picture that was clicked, on loan to the page until the film shows;
+ * on the way home, the picture it's closed on, which its image keeps until its
+ * loop plays there.
+ */
+export interface LentPicture {
+  key: string;
+  item: MediaItem;
+  picture: HTMLCanvasElement | HTMLVideoElement;
+  /** Where in the film it is, in seconds, or will be so much later. */
+  at: (later?: number) => number;
+  giveBack: () => void;
+}
+export interface HomePicture {
+  key: string;
+  item: MediaItem;
+  picture: HTMLCanvasElement | HTMLVideoElement;
+  /** Where in the film it is, in seconds. */
+  at: () => number;
+  /** Nobody shows it any more. */
+  over: () => void;
+  /** The gallery's, once it draws it. */
+  texture?: Texture;
+}
+let lent: LentPicture | null = null;
+let homePicture: HomePicture | null = null;
+export function lendPicture(picture: LentPicture | null): void {
+  lent?.giveBack();
+  lent = picture;
+}
+export const getLentPicture = (): LentPicture | null => lent;
+/** After the frame: React in development takes a page down and puts it up again in one go. */
+const takeBackLater = () =>
+  setTimeout(() => {
+    if (!active) lendPicture(null);
+  }, 0);
+export function setHomePicture(picture: HomePicture | null): void {
+  homePicture?.texture?.dispose();
+  homePicture?.over();
+  homePicture = picture;
+}
+export function getHomePicture(key: string): HomePicture | null {
+  return homePicture?.key === key ? homePicture : null;
+}
+export function dropHomePicture(key: string): void {
+  if (homePicture?.key === key) setHomePicture(null);
+}
+
 /** End the transition: un-hide, un-dim, un-freeze — the canvas comes back to life. */
 export function releaseTransition(): void {
   staged = null;
@@ -284,6 +334,7 @@ export function releaseTransition(): void {
   heroScreenRect = null;
   active = false;
   returning = false;
+  if (lent) takeBackLater();
   settle();
   setCanvasPaused(false);
 }

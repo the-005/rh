@@ -1,6 +1,8 @@
 import * as React from "react";
 import type { MediaItem } from "~/src/infinite-canvas/types";
 import styles from "./style.module.css";
+import { type HomePicture, type LentPicture, lendPicture } from "./transition-origin";
+import { VIDEO_WAY } from "./video-way";
 
 /**
  * Videos in the project strip, as approved in the Strip Video Bench (2 Nov,
@@ -20,6 +22,40 @@ import styles from "./style.module.css";
 const UI_IDLE_MS = 1200; // the controls fade this long after the last click or touch of them
 export const UNFIT_PX = 40; // scrolling this far from a fitted video puts it back in the strip
 const MARGIN = 18; // the controls keep this far from the screen's edges
+
+// Taking over from the loop as it plays (?video=b): the film is sent this far
+// ahead of it and set off as the loop gets there, then runs a little faster or
+// slower, unseen, until the two are this close.
+const AHEAD_S = 0.4;
+const AHEAD_MOST_S = 1.6;
+const TOGETHER_S = 0.02;
+const LOST_S = 0.35;
+/** After this long it takes over where it is. */
+const CHASE_MOST_MS = 4000;
+/** Frames both are drawn, so the one below never shows through a gap. */
+const OVERLAP_FRAMES = 3;
+
+const frames = (n: number, then: () => void) => {
+  requestAnimationFrame(() => (n > 1 ? frames(n - 1, then) : then()));
+};
+/** Moves a video that stands still; `then` once it has the frame there. */
+function seek(v: HTMLVideoElement, at: number, then?: () => void) {
+  const go = () => {
+    if (then) v.addEventListener("seeked", then, { once: true });
+    v.currentTime = at;
+  };
+  if (v.readyState >= 1) go();
+  else v.addEventListener("loadedmetadata", go, { once: true });
+}
+/** The frame a video is on, as a picture no larger than it's shown. */
+function frameOf(v: HTMLVideoElement, across = Number.POSITIVE_INFINITY) {
+  const c = document.createElement("canvas");
+  const scale = Math.min(1, across / v.videoWidth);
+  c.width = Math.round(v.videoWidth * scale);
+  c.height = Math.round(v.videoHeight * scale);
+  c.getContext("2d")?.drawImage(v, 0, 0, c.width, c.height);
+  return c;
+}
 
 type Options = {
   items: MediaItem[];
@@ -41,6 +77,12 @@ export function useStripVideos({ items, current, active, centre }: Options) {
   const [uiOn, setUiOn] = React.useState(false);
   const idle = React.useRef(0);
   const seeking = React.useRef(false);
+  // The clicked video on its way in (?video=a, b), until its film shows; and,
+  // from then until the strip is up, whether the film plays on already.
+  const carry = React.useRef<{ lent: LentPicture; up: HTMLElement[]; landed: boolean; stop: () => void } | null>(null);
+  const goesOn = React.useRef(false);
+  // Closing: what plays from here on is settled (quiet).
+  const closing = React.useRef(false);
   const vui = React.useRef<HTMLFieldSetElement>(null);
   const head = React.useRef<HTMLSpanElement>(null);
   const playButton = React.useRef<HTMLButtonElement>(null);
@@ -70,12 +112,16 @@ export function useStripVideos({ items, current, active, centre }: Options) {
   // Which video plays, which one loads ahead, and the rest wait.
   React.useEffect(() => {
     const f = fit.current;
-    const playing = !active ? null : f?.centring ? f.k : items[current]?.type === "video" ? current : null;
+    if (closing.current) return;
+    if (active) goesOn.current = false;
+    const playing = !active ? (goesOn.current ? 0 : null) : f?.centring ? f.k : items[current]?.type === "video" ? current : null;
     const next = active ? items.findIndex((item, k) => k > current && item.type === "video") : -1;
     items.forEach((item, k) => {
       if (item.type !== "video") return;
       const v = els.current[k];
       if (!v) return;
+      // Still arriving (?video=a, b): it finds its place by itself (arrive).
+      if (k === 0 && carry.current && (VIDEO_WAY === "b" || !active)) return;
       if (k === playing) {
         load(k, "auto");
         if (v.paused && !userPaused.current.has(k)) v.play().catch(() => {});
@@ -147,6 +193,194 @@ export function useStripVideos({ items, current, active, centre }: Options) {
       return;
     }
     if (Math.abs(pos - f.pos) > UNFIT_PX) unfit();
+  };
+
+  // The film shows: from the clicked picture to it without a fade, the same moment.
+  const show = (v: HTMLVideoElement) => {
+    v.style.transition = "none";
+    v.classList.add(styles.videoOn);
+    frames(OVERLAP_FRAMES, () => {
+      v.style.transition = "";
+      dropCarry();
+      lendPicture(null);
+    });
+  };
+
+  /**
+   * The clicked video on its way in (?video=a, b). Its film goes to the moment
+   * of the picture that was clicked: `lent`, the loop as it stood or plays, or
+   * without it the still, which is the loop's first frame.
+   */
+  const arrive = (lent: LentPicture | null) => {
+    const v = els.current[0];
+    const item = items[0];
+    if (!v || !item || !VIDEO_WAY) return;
+    load(0, "auto");
+    if (!lent) {
+      seek(v, item.pieces?.[0]?.s ?? 0);
+      return;
+    }
+    let raf = 0;
+    const c = {
+      lent,
+      up: [] as HTMLElement[],
+      landed: false,
+      stop: () => {
+        cancelAnimationFrame(raf);
+        v.playbackRate = 1;
+      },
+    };
+    carry.current = c;
+    let done = false;
+    const takeOver = () => {
+      if (done || carry.current !== c || !c.landed) return;
+      done = true;
+      c.stop();
+      show(v);
+    };
+    const { picture } = lent;
+    if (VIDEO_WAY === "a" || !(picture instanceof HTMLVideoElement)) {
+      let there = false;
+      seek(v, lent.at(), () => {
+        there = true;
+      });
+      const wait = () => {
+        if (there && v.readyState >= 2) takeOver();
+        if (!done) raf = requestAnimationFrame(wait);
+      };
+      raf = requestAnimationFrame(wait);
+      return;
+    }
+    // The loop itself, in the strip: what the gallery's image shows is this video.
+    picture.className = styles.video;
+    picture.style.transition = "none";
+    v.before(picture);
+    c.up.push(picture);
+    let ahead = AHEAD_S;
+    let due = 0;
+    let since = 0;
+    const aim = () => {
+      v.pause();
+      v.playbackRate = 1;
+      due = performance.now() + ahead * 1000;
+      seek(v, lent.at(ahead));
+    };
+    const chase = (now: number) => {
+      if (done) return;
+      raf = requestAnimationFrame(chase);
+      if (c.landed) since ||= now;
+      if (!due) return aim();
+      if (v.paused) {
+        if (performance.now() < due - 30) return;
+        if (!v.seeking && v.readyState >= 3 && performance.now() < due + 80) {
+          v.play().catch(() => {});
+          return;
+        }
+        // Not there in time: further ahead.
+        if (performance.now() < due + 80) return;
+        ahead = Math.min(AHEAD_MOST_S, ahead * 1.6);
+        return aim();
+      }
+      if (v.readyState < 3) return;
+      const off = v.currentTime - lent.at();
+      if (Math.abs(off) <= TOGETHER_S || (since && now - since > CHASE_MOST_MS)) {
+        v.playbackRate = 1;
+        goesOn.current = true;
+        takeOver();
+      } else if (Math.abs(off) > LOST_S) aim();
+      else v.playbackRate = Math.min(1.5, Math.max(0.5, 1 - off * 4));
+    };
+    raf = requestAnimationFrame(chase);
+  };
+
+  /** The page takes over from the gallery's image: what was clicked is up in the strip too. */
+  const landed = () => {
+    const c = carry.current;
+    const v = els.current[0];
+    if (!c || !v || c.landed) return;
+    c.landed = true;
+    // The frame it's on, under the loop while that has yet to be drawn here.
+    const pic = c.lent.picture instanceof HTMLVideoElement ? frameOf(c.lent.picture) : c.lent.picture;
+    pic.className = `${styles.video} ${styles.videoOn}`;
+    pic.style.transition = "none";
+    (c.up[0] ?? v).before(pic);
+    for (const el of c.up) el.classList.add(styles.videoOn);
+    c.up.push(pic);
+  };
+
+  const dropCarry = () => {
+    const c = carry.current;
+    if (!c) return;
+    carry.current = null;
+    c.stop();
+    for (const el of c.up) el.remove();
+  };
+
+  /** Turned back before it landed: the gallery's image has it again. */
+  const turnBack = () => {
+    dropCarry();
+    goesOn.current = false;
+    quiet();
+  };
+
+  /** Closing: every video but one going home (?video=b) stops, at once without
+   *  sound, and stays as it is on screen. */
+  const quiet = (but = -1) => {
+    closing.current = true;
+    els.current.forEach((v, k) => {
+      if (!v) return;
+      v.muted = true;
+      if (k !== but) v.pause();
+    });
+    setUiOn(false);
+  };
+
+  /**
+   * What the video in slot k goes home as (?video=a, b): the frame it's on, or
+   * itself, playing on. Null when its still is all that shows. `leave` takes it
+   * off the page.
+   */
+  const goHome = (k: number): (Omit<HomePicture, "key"> & { rect: () => DOMRect; leave: () => void }) | { leave: () => void } | null => {
+    const v = els.current[k];
+    if (!v || !VIDEO_WAY || items[k]?.type !== "video") return null;
+    // Its film isn't up yet: the loop it came with goes back.
+    if (k === 0 && carry.current) {
+      quiet();
+      return { leave: dropCarry };
+    }
+    if (!v.classList.contains(styles.videoOn) || v.readyState < 2) return null;
+    const plays = VIDEO_WAY === "b" && !v.paused;
+    quiet(plays ? k : -1);
+    const rect = () => v.getBoundingClientRect();
+    const hide = () => {
+      v.style.transition = "none";
+      v.style.opacity = "0";
+    };
+    if (!plays) {
+      const at = v.currentTime;
+      const picture = frameOf(v, rect().width * (window.devicePixelRatio || 1));
+      return { item: items[k], picture, at: () => at, over: () => {}, rect, leave: hide };
+    }
+    // The page goes as it lands, and a video taken out of a page stops: it
+    // waits outside it, unseen, until the loop has taken over.
+    const wings = document.createElement("div");
+    wings.className = styles.wings;
+    return {
+      item: items[k],
+      picture: v,
+      at: () => v.currentTime,
+      over: () => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+        wings.remove();
+      },
+      rect,
+      leave: () => {
+        document.body.append(wings);
+        wings.append(v);
+      },
+    };
   };
 
   /** Leaving the page: every video stops and goes. */
@@ -246,10 +480,20 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     refFor: (k: number) => (el: HTMLVideoElement | null) => {
       els.current[k] = el;
     },
+    /** It runs: over its still from here on, unless it's still finding its place (arrive). */
+    playing: (k: number) => {
+      if (k !== 0 || !carry.current) els.current[k]?.classList.add(styles.videoOn);
+    },
     fitted,
     click,
     scrolled,
     hideAll,
+    arrive,
+    landed,
+    dropCarry,
+    turnBack,
+    quiet,
+    goHome,
     controls,
   };
 }
