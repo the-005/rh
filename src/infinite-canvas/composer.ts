@@ -325,10 +325,13 @@ const NEXT_TO = 1.3;
 const CROWDS = 2;
 /** A side covered less than this, as a share of the screen, is empty. */
 const BARE = 0.005;
-/** A drag's landing is composed again when it turns out to lie this much elsewhere… */
+/** A drag's landing is composed again when it turns out to lie this much elsewhere (closer, what's there still does: at
+ *  14 all of it was thrown away as the glide ended, just as the scroll set off)… */
 const LANDS_ELSEWHERE = 60;
-/** …with what would have come into sight over this much scroll before. */
-const BEFORE = 300;
+/** Where a drag lands the view covers at least this share of the screen (furnish). */
+const LANDS_ON = 0.13;
+/** …by images that are still there this much scroll further on. */
+const ENDURES = 90;
 /** From this deep on an image may come up where it stands, out of the distance. */
 const EMERGES = 420;
 /** Covering less of the screen than this, a view hardly holds anything: what it needs doesn't wait its turn, but this
@@ -406,8 +409,6 @@ export class Composer {
   private spares = 0;
   /** The way it last scrolled. */
   private heading: 1 | -1 = 1;
-  /** After a drag, what would have come in on the way there is still being composed. */
-  private catchesUp = false;
   /** Where the view is now, while what's composed is for where a drag lands: nothing near may be put in its sight. */
   private inSightOf: Eye | null = null;
   private restedAt = 0;
@@ -858,7 +859,7 @@ export class Composer {
   }
 
   /** What the view holds, this far along a way. */
-  private sample(way: Way, at: number, eye: Eye): Sample {
+  private sample(way: Way, at: number, eye: Eye, spares = !("scroll" in way)): Sample {
     const boxes: Sample["boxes"] = [];
     let middle = false;
     let large = false;
@@ -871,7 +872,7 @@ export class Composer {
     let n = 0;
     let moving = 0;
     for (const run of this.near) {
-      if (run.out || ("scroll" in way && this.aside(run))) continue;
+      if (run.out || (!spares && this.aside(run))) continue;
       const { depth, x, y } = this.along(run, way, at, eye);
       if (depth < this.nearest(run) * 0.92 || depth > LOST + 12) continue;
       const box = this.box(run, depth, x, y, eye);
@@ -1208,9 +1209,7 @@ export class Composer {
   private ahead(scroll: 1 | -1, eye: Eye, far: number): boolean {
     const key = scroll > 0 ? "down" : "up";
     const here = scroll * this.scroll;
-    const behind = this.catchesUp && scroll === this.heading;
-    if (this.done[key] < here - (behind ? BEFORE : 0)) this.done[key] = here;
-    if (behind && this.done[key] >= here) this.catchesUp = false;
+    if (this.done[key] < here) this.done[key] = here;
     // What's being put together comes first, whichever way it lies.
     if (this.group) {
       this.build(eye);
@@ -1546,7 +1545,7 @@ export class Composer {
     const spare = !scrolls;
     const samples: Sample[] = [];
     const until = stay || (scrolls ? (group ? LOST + 251 : LOST + 11) : 220);
-    for (let u = from; u < from + until; u += LOOK) samples.push(this.sample(way, u, eye));
+    for (let u = from; u < from + until; u += LOOK) samples.push(this.sample(way, u, eye, !scrolls || from < 0));
     const arrivals: number[] = [];
     const exits: number[] = [];
     if (scrolls)
@@ -1894,28 +1893,119 @@ export class Composer {
    */
   private lands(eye: Eye, there: Eye, pans: boolean, over: () => boolean) {
     const from = this.from as { x: number; y: number };
-    if (Math.hypot(there.x - from.x, there.y - from.y) > (pans ? LANDS_ELSEWHERE : PANNED)) {
+    if (Math.hypot(there.x - from.x, there.y - from.y) > LANDS_ELSEWHERE) {
       this.from = { x: there.x, y: there.y };
       this.group = null;
       this.spares = 0;
       // What nobody has seen was composed for elsewhere.
       this.runs = this.runs.filter((run) => run.seen);
       this.version++;
-      const { heading, scroll } = this;
-      this.done = { down: scroll - (heading > 0 ? BEFORE : 0), up: -scroll - (heading < 0 ? BEFORE : 0) };
-      this.catchesUp = true;
+      // The landing itself is furnished; from there on it's composed for the scroll.
+      this.done = { down: this.scroll, up: -this.scroll };
     }
     this.inSightOf = eye;
     if (!pans) return;
+    // What's put there for the drag may show (show, aside): the scroll it was put there at is this one.
+    this.restedAt = this.scroll;
     this.gather(there);
+    // What the landing itself lacks comes first: a short flick lands before the rest is composed.
+    while (this.furnish(there)) if (over()) break;
     while (this.ahead(this.heading, there, 2 * STEP)) if (over()) break;
     this.gather(eye);
     // Nor is the middle left empty on the way.
     const x = there.x - eye.x;
     const y = there.y - eye.y;
     const long = Math.hypot(x, y);
-    if (long > 1 && !over()) this.keepsMiddle({ x: x / long, y: y / long }, eye);
+    if (long > 1 && !over() && this.bringing(there) < this.atOnce) this.keepsMiddle({ x: x / long, y: y / long }, eye);
     this.bareSince = null;
+  }
+
+  /**
+   * The view a drag lands on covers as much as one that's scrolled to, on both sides of the middle (25 Dec; the
+   * owner: "I definitely noticed these thin moments"). Composed only by what comes into sight along the scroll, it held
+   * three or four, most of them far off and small: nothing looked at the landing itself. One that stands there as the
+   * drag ends, large enough for what's lacking, waits beyond the window's edge.
+   */
+  private furnish(there: Eye): boolean {
+    const way = { scroll: this.heading } as const;
+    // What was put there for the drag counts: it's there as the drag ends.
+    const view = this.sample(way, 0, there, true);
+    if (view.moving >= this.rules.most || this.bringing(there) >= this.atOnce) return false;
+    const [one, other] = this.halves(view, there);
+    const lacks = LANDS_ON - one - other;
+    const empty = one < BARE || other < BARE;
+    if (lacks <= 0 && !empty && view.middle) return false;
+    const side = one < other ? -1 : 1;
+    const tall = there.halfY > there.halfX;
+    const { large, medium } = this.rules.sizes;
+    // Nor does it as the gallery scrolls on from there.
+    const onward = [70, 140].map((at) => this.sample(way, at, there, true));
+    return this.best(
+      way,
+      -1,
+      there,
+      TRIES,
+      () => {
+        for (let i = 0; i < 6; i++) {
+          const picture = this.draw();
+          if (picture < 0) return null;
+          const { aspect } = this.shapes[picture];
+          // As tall as it has to be to cover what's lacking, or nearly: one of the gallery's own sizes, as near as that takes.
+          const fills = Math.sqrt((clamp(lacks, 0.03, 0.09) * there.halfX) / there.halfY / aspect);
+          const h = clamp(fills * this.between(0.75, 1.25), 0.16, 0.52);
+          const { from, to } = h > 0.3 || this.random() < 0.6 ? large : medium;
+          const depth = (300 * this.between(from, to)) / h;
+          if (depth > SOLID) continue;
+          const out = (empty || this.random() < 0.7 ? side : -side) * this.between(0.1, view.middle ? 0.8 : 0.45);
+          const off = this.between(-0.75, 0.75) * (view.middle ? 1 : 0.6);
+          const run = this.standing(way, 0, there, { x: tall ? off : out, y: tall ? -out : off, h }, depth, picture, true);
+          if (!run) continue;
+          // It stands there still a little further on.
+          const { depth: later } = this.along(run, way, ENDURES, there);
+          if (later < this.nearest(run) || later > FOCUS) continue;
+          if (this.inSightOf && run.depth < EMERGES && this.shows(run, run.depth, this.inSightOf)) continue;
+          const box = this.box(run, run.depth, there.x, there.y, there);
+          if ((!view.middle && !inMiddle(box)) || this.bunches(view, box, there)) continue;
+          const crowds = onward.some((v) => {
+            const { depth: deep } = this.along(run, way, v.at, there);
+            return deep > this.nearest(run) && deep < FOCUS && this.bunches(v, this.box(run, deep, there.x, there.y, there), there);
+          });
+          if (!crowds) return run;
+        }
+        return null;
+      },
+      true,
+      0,
+      this.turns.apart / 2
+    );
+  }
+
+  /** How many a drag brings into sight about now: just arrived, or on their way in from here to where it lands. */
+  private bringing(there: Eye) {
+    const eye = this.inSightOf ?? there;
+    const came = this.arrived.filter((at) => this.time - at < this.turns.ms).length;
+    const coming = (run: Run) => !run.here && !run.out && run.depth < FOCUS && this.shows(run, run.depth, there);
+    return came + this.near.filter((run) => coming(run) && (run.emerges || !this.shows(run, run.depth, eye))).length;
+  }
+
+  /** Whether it would make three alike side by side in this view, one next to the other (the owner, 25 Dec). */
+  private bunches(view: Sample, box: Box, eye: Eye) {
+    const { anchor, carries } = this.rules;
+    const all = [box, ...view.boxes.flatMap((b) => (b.close * FOCUS < 1 ? [] : [b.box]))];
+    const next = (a: Box, b: Box) =>
+      Math.max((Math.abs(a.x - b.x) - a.w - b.w) * eye.halfX, (Math.abs(a.y - b.y) - a.h - b.h) * eye.halfY) <
+      NEXT_TO * eye.halfY;
+    const alike = (a: Box, b: Box) => {
+      const ratio = (a.w * a.h) / (b.w * b.h);
+      return (
+        (ratio < ALIKE && ratio > 1 / ALIKE) ||
+        Math.max(a.h, b.h) < TINY * anchor ||
+        Math.min(a.h, b.h) > carries
+      );
+    };
+    const group = [box];
+    for (const a of group) for (const b of all) if (!group.includes(b) && alike(a, b) && next(a, b)) group.push(b);
+    return group.length > 2;
   }
 
   private keepsMiddle(way: { x: number; y: number }, eye: Eye) {
