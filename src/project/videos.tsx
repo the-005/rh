@@ -19,6 +19,42 @@ import { VIDEO_WAY } from "./video-way";
  * Scrolling away from a fitted video puts it back, and mutes it.
  */
 
+/** On a phone the video nearest the middle of the screen plays (the owner, 26
+ *  Dec), not the image that takes up most of it: a landscape video is shorter
+ *  than its neighbours there, and 10 of PR-01's 29 never played by themselves. */
+export const PHONE =
+  window.matchMedia("(pointer: coarse)").matches && Math.min(window.screen.width, window.screen.height) < 600;
+/** Another one has to be this much nearer to take over: halfway between two, it stays with the one that plays. */
+const NEARER_PX = 24;
+
+/** The video nearest the middle of the screen, of those on it: `was` the one so
+ *  far. At either end of the strip its end video, which can't come nearer. */
+export function nearestVideo(
+  items: MediaItem[],
+  { starts, lengths, mainLen, maxScroll }: { starts: number[]; lengths: number[]; mainLen: number; maxScroll: number },
+  pos: number,
+  was: number | null
+): number | null {
+  const last = items.length - 1;
+  if (pos <= 1 && items[0]?.type === "video") return 0;
+  if (maxScroll > 0 && pos >= maxScroll - 1 && items[last]?.type === "video") return last;
+  const middle = pos + mainLen / 2;
+  let best: number | null = null;
+  let least = Number.POSITIVE_INFINITY;
+  items.forEach((item, k) => {
+    const from = starts[k];
+    const to = from + lengths[k];
+    if (item.type !== "video" || to <= pos || from >= pos + mainLen) return;
+    // How far the middle is from it: nothing while it's over the middle.
+    const off = Math.max(0, from - middle, middle - to) - (k === was ? NEARER_PX : 0);
+    if (off < least) {
+      least = off;
+      best = k;
+    }
+  });
+  return best;
+}
+
 const UI_IDLE_MS = 1200; // the controls fade this long after the last click or touch of them
 export const UNFIT_PX = 40; // scrolling this far from a fitted video puts it back in the strip
 const MARGIN = 18; // the controls keep this far from the screen's edges
@@ -65,13 +101,15 @@ function frameOf(v: HTMLVideoElement, across = Number.POSITIVE_INFINITY) {
 type Options = {
   items: MediaItem[];
   current: number;
+  // On a phone, the video nearest the middle (nearestVideo).
+  nearest: number | null;
   // In the strip, not arriving or leaving.
   active: boolean;
   // Scrolls the strip to centre slot k, returning the scroll position it heads for.
   centre: (k: number) => number;
 };
 
-export function useStripVideos({ items, current, active, centre }: Options) {
+export function useStripVideos({ items, current, nearest, active, centre }: Options) {
   const els = React.useRef<(HTMLVideoElement | null)[]>([]);
   const loaded = React.useRef(new Set<number>());
   const userPaused = React.useRef(new Set<number>());
@@ -119,8 +157,8 @@ export function useStripVideos({ items, current, active, centre }: Options) {
     const f = fit.current;
     if (closing.current) return;
     if (active) goesOn.current = false;
-    const playing = !active ? (goesOn.current ? 0 : null) : f ? f.k : items[current]?.type === "video" ? current : null;
-    const next = active ? items.findIndex((item, k) => k > current && item.type === "video") : -1;
+    const playing = !active ? (goesOn.current ? 0 : null) : f ? f.k : PHONE ? nearest : items[current]?.type === "video" ? current : null;
+    const next = active ? items.findIndex((item, k) => k > Math.max(current, playing ?? 0) && item.type === "video") : -1;
     items.forEach((item, k) => {
       if (item.type !== "video") return;
       const v = els.current[k];

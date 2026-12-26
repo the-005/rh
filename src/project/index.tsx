@@ -21,7 +21,7 @@ import {
 } from "./transition-origin";
 import styles from "./style.module.css";
 import { VIDEO_WAY } from "./video-way";
-import { useStripVideos } from "./videos";
+import { nearestVideo, PHONE, useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
 import { getSettings } from "~/src/settings/store";
 import { MEDIA } from "~/src/work/data";
@@ -388,6 +388,19 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     return best;
   };
 
+  // On a phone the video that plays (videos.tsx), where it's over the middle of
+  // the screen, is the one you're on: it's what goes home on closing.
+  const nearRef = React.useRef<number | null>(null);
+  const [nearest, setNearest] = React.useState<number | null>(null);
+  const overMiddle = (pos: number) => {
+    const k = PHONE ? nearRef.current : null;
+    const L = layoutRef.current;
+    // Not at either end, where it's the end image, whatever else is showing (imageAt).
+    if (k === null || pos <= END_SLOP_PX || pos >= L.maxScroll - END_SLOP_PX) return null;
+    const middle = pos + L.mainLen / 2;
+    return L.starts[k] <= middle && middle <= L.starts[k] + L.lengths[k] ? k : null;
+  };
+
   const applyScroll = (at: number, arrived = false) => {
     // Never past the last image: a window made smaller shortens the strip under
     // a glide or a fling that's still on its way to the old end.
@@ -397,7 +410,14 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       rowRef.current.style.transform = layoutRef.current.vertical
         ? `translate3d(0, ${-pos}px, 0)`
         : `translate3d(${-pos}px, 0, 0)`;
-    const k = videos.heldAt(pos) ?? imageAt(pos);
+    if (PHONE) {
+      const near = nearestVideo(images, layoutRef.current, pos, nearRef.current);
+      if (near !== nearRef.current) {
+        nearRef.current = near;
+        setNearest(near);
+      }
+    }
+    const k = videos.heldAt(pos) ?? overMiddle(pos) ?? imageAt(pos);
     if (k !== currentRef.current) {
       currentRef.current = k;
       setCurrent(k);
@@ -461,6 +481,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const videos = useStripVideos({
     items: images,
     current,
+    nearest,
     active: phase === "strip" && !busy && !overview,
     centre: (k) => {
       const L = layoutRef.current;
