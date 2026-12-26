@@ -72,6 +72,21 @@
   --font-size: 12px;
 }
 
+/* Dark mode's own greys (the owner's pick, 26 Dec): the ground (#111111) and the
+   names stay, every grey is brought up until it can be read. In light none of
+   these is set, and each rule falls back to its own value. Blended text is
+   written as its ink: the colour you see is the ink less the ground. */
+:root[data-theme="dark"] {
+  --ink-2: #9d9d9d; /* kind, year, credits: seen as #8c8c8c, 5.6 to 1 (was 2.5) */
+  --ink-3: #6b6b6b; /* the rows you aren't on, the "+2": #5a5a5a, 2.7 (was 1.5) */
+  --line-strength: 0.35; /* the played row's line (0.2 in light) */
+  --nav-rest: 0.62; /* the menu's words at rest: 6.7 (was 4.8) */
+  --close-rest: 0.62; /* the ×: 6.7 (was 4.0) */
+  --track: #5a5a5a; /* Research: the slider's line, which was brighter than its words */
+  --focus-line: #dddddd; /* its outline by keyboard, which was black on black */
+  --picture-ground: #1c1c1c; /* an image's place before it's in, which was white */
+}
+
 /* Under the intro splash (index.html sets the class), black: the video opens on black. */
 :root.splash {
   --color-background: #000;

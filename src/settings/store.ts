@@ -1,5 +1,3 @@
-import { applyDarkSet, DARK_SET } from "./dark-sets";
-
 /**
  * Settings for trying values on the staging site without a deploy (the
  * "settings for Ruben" ticket): the project page's arrival stagger, and the
@@ -45,7 +43,7 @@ const WHITE = "#ffffff";
  * still wins over either.
  */
 export type Theme = "light" | "dark";
-const DARK = DARK_SET?.ground ?? "#111111";
+const DARK = "#111111";
 const THEME_KEY = "rh:theme";
 const prefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
 
@@ -59,7 +57,7 @@ function loadTheme(): { theme: Theme; chosen: boolean } {
   return { theme: prefersDark() ? "dark" : "light", chosen: false };
 }
 
-let { theme, chosen: themeChosen } = DARK_SET ? { theme: "dark" as Theme, chosen: true } : loadTheme();
+let { theme, chosen: themeChosen } = loadTheme();
 
 export const getTheme = () => theme;
 
@@ -170,10 +168,8 @@ function applyColours() {
   const bg = backgroundOf(current);
   document.documentElement.dataset.theme = theme;
   put("--site-bg", bg === WHITE ? null : bg);
-  const setText = theme === "dark" ? (DARK_SET?.text ?? null) : null;
-  put("--site-text", text ?? setText ?? (bg === WHITE ? null : autoText(bg)));
-  put("--ink", text || setText ? inkFor(bg, (text ?? setText) as string) : null);
-  applyDarkSet(theme === "dark");
+  put("--site-text", text ?? (bg === WHITE ? null : autoText(bg)));
+  put("--ink", text ? inkFor(bg, text) : null);
 }
 
 applyColours();
