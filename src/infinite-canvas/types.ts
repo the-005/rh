@@ -14,6 +14,8 @@ export type MediaItem = {
   type?: "video";
   video?: string;
   preview?: string;
+  /** The parts of the video its preview shows, in order, in seconds. */
+  pieces?: { s: number; e: number }[];
 };
 
 export type InfiniteCanvasProps = {
