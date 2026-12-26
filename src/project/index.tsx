@@ -17,7 +17,7 @@ import {
   setCanvasPaused,
   swapTransitionSource,
 } from "./transition-origin";
-import { INFO_WAY, InfoEnd, InfoRow, InfoWhole, useEndLength } from "./info";
+import { Info } from "./info";
 import styles from "./style.module.css";
 import { useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
@@ -202,9 +202,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const [dragging, setDragging] = React.useState(false);
   // All of the strip is showing (held or pinched), with the mask on it.
   const [overview, setOverview] = React.useState(false);
-  // ?info=b: the details are open. ?info=c: they show, with all of the strip.
+  // The project's details are open over the strip (./info).
   const [infoOpen, setInfoOpen] = React.useState(false);
-  const [whole, setWhole] = React.useState(false);
   // Images that started as their canvas copy and have since been swapped for
   // the full-size file.
   const [upgraded, setUpgraded] = React.useState<ReadonlySet<number>>(() => new Set());
@@ -289,9 +288,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   }
   const stripLen = count ? starts[count - 1] + lengths[count - 1] : 0;
   // The strip ends when its last image reaches the far edge.
-  // With ?info=a (./info) the project's details follow it.
-  const end = useEndLength(vertical, mainLen, crossLen);
-  const maxScroll = inStrip ? Math.max(0, stripLen + end.length - mainLen) : 0;
+  const maxScroll = inStrip ? Math.max(0, stripLen - mainLen) : 0;
   // A position along the strip as a transform.
   const along2d = (at: number) => (vertical ? `translate(0, ${at}px)` : `translate(${at}px, 0)`);
 
@@ -517,7 +514,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const L = layoutRef.current;
     const at = (v: number) => (L.vertical ? `translate(0, ${v}px)` : `translate(${v}px, 0)`);
     const scale = L.shrink + (1 - L.shrink) * e;
-    const slots = Array.from(rowRef.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? []);
+    const slots = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
     slots.forEach((el, k) => {
       el.style.transform = `${at(L.rowStarts[k] + (L.starts[k] - L.rowStarts[k]) * e)} scale(${scale})`;
     });
@@ -580,7 +577,6 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const S = scrollRef.current.pos;
     Object.assign(o, { on: true, closing: false, e: 1, S, S0: S, M: rowAt(S), anchor: handAlong() });
     setOverview(true);
-    setWhole(true);
     setDragging(true);
     zoomOverview(0);
   };
@@ -608,12 +604,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const o = ovRef.current;
     if (!o.on || o.closing) return;
     o.closing = true;
-    setWhole(false);
     if (back) o.S = o.S0;
     const finish = () => {
       const L = layoutRef.current;
       const at = (v: number) => (L.vertical ? `translate(0, ${v}px)` : `translate(${v}px, 0)`);
-      const slots = Array.from(rowRef.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? []);
+      const slots = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
       slots.forEach((el, k) => {
         el.style.transform = `${at(L.starts[k])} scale(1)`;
       });
@@ -642,13 +637,12 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       gsap.killTweensOf(o);
       o.moving = false;
       o.S = Math.min(o.S0, maxScroll);
-      for (const [k, el] of (Array.from(rowRef.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? [])).entries())
+      for (const [k, el] of (Array.from(rowRef.current?.children ?? []) as HTMLElement[]).entries())
         el.style.transform = `${along2d(starts[k])} scale(1)`;
       if (maskRef.current) maskRef.current.style.opacity = "0";
       Object.assign(o, { on: false, closing: false, e: 1 });
       pointersRef.current.clear();
       setOverview(false);
-      setWhole(false);
       setDragging(false);
     }
     const s = scrollRef.current;
@@ -889,7 +883,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       if (canceled) return;
       zoomStartedRef.current = true;
       setPhase("strip");
-      const slots = Array.from(rowRef.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? []);
+      const slots = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
       // Started on the zoom's first drawn frame: React's re-render and the
       // browser readying the big images can hold that frame back 150ms, and a
       // clock started before it leapt a quarter of the zoom in one frame
@@ -1103,7 +1097,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
     // The rest of the strip is gone at once, and really gone: made transparent,
     // PR-01's 52 stayed in every frame of the flight home.
-    const strip = Array.from(rowRef.current?.querySelectorAll<HTMLElement>("[data-slot]") ?? []);
+    const strip = Array.from(rowRef.current?.children ?? []) as HTMLElement[];
     strip.forEach((el, k) => {
       if (k !== k0) el.style.display = "none";
     });
@@ -1143,6 +1137,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         if (e.key === "Escape") closeOverview(true);
         return;
       }
+      // The details are open: Escape puts them away and the project stays.
       if (infoOpen && e.key === "Escape") {
         setInfoOpen(false);
         return;
@@ -1156,6 +1151,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       const step = mainLen * KEY_STEP_FRAC;
       const forward = e.key === "ArrowRight" || (vertical && e.key === "ArrowDown");
       const back = e.key === "ArrowLeft" || (vertical && e.key === "ArrowUp");
+      if ((forward || back) && infoOpen) setInfoOpen(false);
       if (forward) scrollTo(scrollRef.current.target + step);
       if (back) scrollTo(scrollRef.current.target - step);
     };
@@ -1296,12 +1292,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
       <div className={`${styles.counter} ${phase === "strip" ? styles.counterShown : ""}`}>{counter}</div>
 
-      {INFO_WAY === "b" && (
-        <InfoRow id={id} open={infoOpen && phase === "strip"} shown={phase === "strip"} onToggle={() => setInfoOpen(!infoOpen)} />
-      )}
-      {INFO_WAY === "c" && (
-        <InfoWhole id={id} shown={(phase === "arrive" && arriving) || whole} vertical={vertical} edge={rowSize / 2} />
-      )}
+      <Info id={id} open={infoOpen && phase === "strip"} shown={phase === "strip"} onToggle={() => setInfoOpen(!infoOpen)} />
 
       {videos.controls}
 
@@ -1347,9 +1338,6 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
             )}
           </div>
         ))}
-        {INFO_WAY === "a" && phase !== "leaving" && (
-          <InfoEnd id={id} at={stripLen} length={end.length} vertical={vertical} shown={settled && !overview} inner={end.ref} />
-        )}
       </div>
 
       <div className={styles.mask} ref={maskRef} aria-hidden="true" />
