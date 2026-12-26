@@ -200,6 +200,32 @@ whenImagesMayLoad(() => {
 // canvas is stopped under another page (view-shrink.ts), a couple at a time.
 setInterval(() => pump(), 250);
 
+/** Pictures that didn't come, and how often they've been asked for in vain. Each is asked for again: after this long, then
+ *  after twice, three times as long, this many times; and all of them as the connection comes back. */
+const lost = new Map<string, { q: Queued; tries: number }>();
+const TRY_AGAIN_MS = 2000;
+const TRIES = 8;
+const askAgain = (key: string) => {
+  const it = lost.get(key);
+  // Let go of meanwhile (a large copy), or on its way already.
+  if (!it || textureCache.get(key) !== it.q.texture || queued.has(key)) return;
+  queued.set(key, { ...it.q, now: false, soon: true, since: frame, at: performance.now() });
+};
+const didNotCome = (q: Queued, err: unknown) => {
+  console.error("Texture load failed:", q.key, err);
+  const tries = (lost.get(q.key)?.tries ?? 0) + 1;
+  lost.set(q.key, { q, tries });
+  if (tries <= TRIES) setTimeout(() => askAgain(q.key), TRY_AGAIN_MS * tries);
+};
+window.addEventListener("online", () => {
+  for (const [key, it] of lost) {
+    it.tries = 0;
+    askAgain(key);
+  }
+});
+/** Whether this image was asked for and didn't come: another takes its place in the gallery meanwhile (composer.ts, standIns). */
+export const isLost = (item: MediaItem) => lost.has(item.canvasUrl);
+
 /** Whether this image is on the GPU, ready to show. */
 export const isLoaded = (item: MediaItem) => textureCache.get(item.canvasUrl)?.userData.uploaded === true;
 
@@ -246,7 +272,8 @@ function pump() {
 }
 
 // Downloads and decodes one image, then leaves it for uploadTextures.
-const load = ({ key, src, item, texture }: Queued): Promise<void> => {
+const load = (q: Queued): Promise<void> => {
+  const { key, src, item, texture } = q;
   const started = performance.now();
   if (typeof createImageBitmap === "function")
     return loadBitmap(src, item)
@@ -255,7 +282,7 @@ const load = ({ key, src, item, texture }: Queued): Promise<void> => {
         if (PHONE) ready.push({ key, texture, image, bitmap: true });
         else return cut(key, texture, image);
       })
-      .catch((err) => console.error("Texture load failed:", key, err));
+      .catch((err) => didNotCome(q, err));
   return new Promise((resolve) => {
     loader.load(
       src,
@@ -270,7 +297,7 @@ const load = ({ key, src, item, texture }: Queued): Promise<void> => {
       },
       undefined,
       (err) => {
-        console.error("Texture load failed:", key, err);
+        didNotCome(q, err);
         resolve();
       }
     );
@@ -342,6 +369,7 @@ const setUp = (texture: THREE.Texture, bitmap?: boolean) => {
 const done = (key: string, texture: THREE.Texture) => {
   texture.userData.uploaded = true;
   arrivals++;
+  lost.delete(key);
   if (!key.endsWith(LARGE)) onGpu++;
   loadCallbacks.get(key)?.forEach((cb) => {
     try {

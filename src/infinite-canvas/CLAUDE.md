@@ -15,6 +15,9 @@ Two days on how the gallery scrolls, what it shows and how a drag lands. Where t
 - **Images reach the graphics chip in pieces** (20 Dec): a computer's goes up in 4 strips, one a frame while the gallery moves, all at rest (`sendStrip`, straight into three's texture: `copyTextureToTexture` reads settings back from the GPU, up to 35ms a strip). `MAX_LOADS` downloads at a time, `FAST_LOADS` on a fast connection, `AWAY_LOADS` while another page is the view.
 - **The canvas stops drawing under every page that covers it** (`onGalleryCovered` in `view-shrink.ts`): the index once the images have shrunk away, research, about; a project by its own pause.
 - **Smoothed edges on computers** (`antialias`), not on phones.
+- **It's drawn only when something in it changed** (`DrawsWhatChanged` in `scene.tsx`, 26 Dec): at rest it drew the same picture 120 times a second (a laptop's processor and graphics process: 464 ms of work a second, now 181). It compares what shows: the camera, the window, the ground, each image's place, size, strength and picture. **Something new that shows in the scene has to be in that comparison**, or it only appears with the next move.
+- **The opening view is composed over several frames** (`begin`, `OPENING_MS`): in one it held a phone's page up for a third of a second (Lighthouse 93, now 98).
+- **Under another page the scene isn't loaded until that page is in** (`wantsGallery` in `src/app/index.tsx`): three.js is 250KB, and the index and Research waited for it on a phone (89 and 92, now 99).
 - **Testing**: layouts are random, so one good look proves nothing; the composer runs in Node on thousands of them. A test that fails once is often the Mac being busy: an empty page freezes for up to 183ms then.
 
 ### The composer: what the gallery shows
@@ -62,6 +65,8 @@ The owner, 24 Dec: the gallery felt "scattered", too many images arriving togeth
   - **Judging it**: `~/rh-gallery-drag-qa/journey/four.py` (freezes of the browser taken out: `arrivals.py` and `blinks.py` count each as every image going and coming back), `why.py`, `check4.sh`.
 - **The same photo in two files** (17 in the material) counts as two photos, the owner says; one file is never in view twice.
 - **A site with few pictures** (`FEW`, 120; projects can be hidden in the admin): there a picture may be in the gallery at more than one place, farther apart than one can see, and comes again sooner. With one place each they ran out as one scrolled on, and the gallery stayed empty (26 Dec; checked from 1 to 245 pictures with `~/rh-one-qa/pool.mjs`; from 12 on it's as full as with all).
+- **Pictures that don't come** are asked for again (`didNotCome`, up to 8 times, and as the connection is back), and another photo that's there takes their place meanwhile (`standIns`, also at rest): the opening view kept its gaps, and with the connection gone as the page opened it stayed empty until it was scrolled.
+- **An image just home from its project stays** (`home`, `isHome` in `composer.ts`), whatever it lies over, until the gallery is scrolled on. In the owner's ticket "once, on exit, the image never appeared". `~/rh-one-qa/landings.mjs` lands thousands in Node.
 - **The graphics chip can take its memory back** (a laptop that slept): `reloadTextures` fetches a computer's pictures again, from the browser's cache; they went up in strips, and three.js had nothing to send again.
 
 ### Key modules

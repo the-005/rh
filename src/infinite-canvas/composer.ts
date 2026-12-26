@@ -72,6 +72,8 @@ export type Run = {
   gaveWay?: number;
   /** Where the view was as it was last seen. */
   from?: { x: number; y: number };
+  /** It has just come home from its project, at this point of the scroll: it stays, whatever it lies over (isHome). */
+  home?: number;
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
   fills?: boolean;
   /** Only with a way to come in (come.ts): how far it has come, 0 to 1; what it leaves another that slides over it; what it
@@ -364,6 +366,8 @@ const STEPS_UP_MS = 79;
 const SLIVER = 0.4;
 /** The splash's image (scene.tsx, SplashPlane) is as good as gone from this deep, and no photo lies in its way until then. */
 const SPLASH_GONE = 460;
+/** An image that has come home from its project is the last to make way until it's scrolled this far on. */
+const HOME_FOR = 30;
 /** Two that rest one over the other drift apart over this long, to this far between them (in halves of the screen's height)… */
 const PARTS_MS = 900;
 const PARTED = 0.03;
@@ -502,8 +506,9 @@ export class Composer {
   private asked: Rules | null = null;
   /** Whether a new image may take this picture: only one that's there, while there are any (draw). */
   private loaded: (picture: number) => boolean;
-  /** Whether a picture has come, so an image can show it. */
+  /** Whether a picture has come, so an image can show it; and whether it was asked for in vain. */
   private hasCome: (picture: number) => boolean;
+  private isLost: (picture: number) => boolean;
 
   constructor(
     shapes: Shape[],
@@ -511,7 +516,8 @@ export class Composer {
     seed: number,
     loaded: (picture: number) => boolean = () => true,
     hasCome: (picture: number) => boolean = () => true,
-    come: keyof typeof WAYS | null = null
+    come: keyof typeof WAYS | null = null,
+    isLost: (picture: number) => boolean = () => false
   ) {
     seeTo(FOG);
     this.way = come ? WAYS[come] : null;
@@ -522,6 +528,7 @@ export class Composer {
     this.rules = this.wider(rules);
     this.loaded = loaded;
     this.hasCome = hasCome;
+    this.isLost = isLost;
     let a = seed >>> 0;
     this.random = () => {
       a = (a + 0x6d2b79f5) | 0;
@@ -640,7 +647,7 @@ export class Composer {
     }
     // The one under the cursor is in front of all others. Those that already made way stay
     // behind until they're clear, or two at one depth would swap back and forth.
-    const rank = (run: Run) => (run === held ? 0 : run.fills ? 3 : run.here && run.clear >= 0.5 ? 1 : 2);
+    const rank = (run: Run) => (run === held || this.isHome(run) ? 0 : run.fills ? 3 : run.here && run.clear >= 0.5 ? 1 : 2);
     shown.sort((a, b) => rank(a.run) - rank(b.run) || a.run.depth - b.run.depth);
     for (let i = 0; i < shown.length; i++) {
       const { run, box } = shown[i];
@@ -887,19 +894,25 @@ export class Composer {
           }
         return null;
       };
-      // The one under the cursor stays where it is.
-      const [first, second] = far === held ? [over, far] : [far, over];
-      const mover = [first, second].find((run) => run !== held && !run.drift && free(run));
+      // The one under the cursor stays where it is, and one just home from its project.
+      const stays = (run: Run) => run === held || this.isHome(run);
+      const [first, second] = stays(far) ? [over, far] : [far, over];
+      const mover = [first, second].find((run) => !stays(run) && !run.drift && free(run));
       const to = mover && free(mover);
       if (mover && to) {
         const k = mover.depth * eye.halfY;
         mover.drift = { x: to.x * k, y: to.y * k, ms: 0, done: 0 };
-      } else if (!over.drift && far !== held) {
+      } else if (!over.drift && !stays(far)) {
         // No room anywhere: in the distance it fades away slowly, nearer it steps back.
         if (far.depth > FOCUS) far.settles = 0;
         else far.out = true;
       }
     }
+  }
+
+  /** Just home from its project: it was hidden as it landed where another lay in front, "once, on exit, the image never appeared" (the owner). */
+  private isHome(run: Run) {
+    return run.home !== undefined && Math.abs(this.scroll - run.home) < HOME_FOR;
   }
 
   /** The splash's image is in the middle, and holds it. */
@@ -1175,12 +1188,15 @@ export class Composer {
    * (25 Dec; the owner, scrolling as a visit began: "it was empty. Then, all of
    * a sudden, four of them came in at once"). They had their places and passed
    * through them unseen, until several pictures came together. It keeps to the
-   * room composed for it, so it still covers nothing. Not while the gallery
-   * rests: there its own is next in line.
+   * room composed for it, so it still covers nothing. While the gallery rests
+   * its own is next in line, and only one that didn't come is replaced: the
+   * view a visit opened on kept its gaps, and with the connection gone for a
+   * moment as it opened the page stayed empty until it was scrolled (26 Dec).
    */
-  private standIns(way: { scroll: 1 | -1 }, eye: Eye) {
+  private standIns(way: { scroll: 1 | -1 }, eye: Eye, rests: boolean) {
     for (const run of this.near) {
-      if (run.seen || run.here || this.hasCome(run.picture)) continue;
+      if (run === this.splash || run.here || this.hasCome(run.picture)) continue;
+      if (!this.isLost(run.picture) && (rests || run.seen)) continue;
       if (!SOON.some((at) => this.shows(run, this.along(run, way, at, eye).depth, eye))) continue;
       const aspect = run.width / run.height;
       const { project } = this.shapes[run.picture];
@@ -1273,7 +1289,7 @@ export class Composer {
     if (!this.spares || pans > 0) this.restedAt = this.scroll;
     if (this.spares && Math.abs(this.scroll - this.restedAt) > SCROLLED) this.dropSpares();
     this.gather(eye);
-    if (!going.still) this.standIns({ scroll: going.scroll }, eye);
+    this.standIns({ scroll: going.scroll }, eye, !!going.still);
     // Panning: what comes over that edge. How the gallery scrolls from here is composed as the pan ends.
     if (pans > 0) {
       const way = { x: going.x / pans, y: going.y / pans };

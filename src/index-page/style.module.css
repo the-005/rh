@@ -637,7 +637,10 @@
    light and blended like the rows, so they read in dark mode too. */
 .phoneDetails {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  /* A role as wide as it is, up to this: a longer one wraps, or it pushed the
+     name off the screen. */
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
+  overflow-wrap: anywhere;
   column-gap: 1.5rem;
   padding: 0 var(--inset);
   font-size: var(--font-size);

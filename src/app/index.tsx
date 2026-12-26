@@ -68,6 +68,19 @@ export function App() {
   // frames instead of all inside the click (React's deferred value): the
   // flight's first frames are its fastest.
   const openId = React.useDeferredValue(projectId);
+  // Escape before there's a page to take it: in the moment after the click, or
+  // for as long as its script is on its way on a slow connection. The gallery
+  // stood still meanwhile, and nothing answered.
+  const pageIsUp = !!ProjectPage && openId === projectId;
+  React.useEffect(() => {
+    if (!projectId || pageIsUp) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") navigate("/");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [projectId, pageIsUp]);
+
   // No project any more: the gallery takes input again. The page sees to that as
   // it goes, but Back can be pressed after the click and before there's a page.
   React.useEffect(() => {

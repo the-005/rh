@@ -71,6 +71,7 @@ import {
   getTexture,
   holdTexture,
   isLoaded,
+  isLost,
   largeOf,
   pictureArrivals,
   reloadTextures,
@@ -405,6 +406,7 @@ function MediaPlane({
           const halfX = (halfY * _state.size.width) / _state.size.height;
           const wish = Math.max(clamp(state.depth, LAND_NEAR, LAND_FAR), placed.whole);
           state.depth = placed.depth = composer.landing(placed, wish, { x: placed.x, y: placed.y, halfX, halfY });
+          placed.home = composer.scroll;
           if (COME) {
             placed.come = 1;
             state.grown = 1;
@@ -1030,7 +1032,8 @@ function SceneController({
         Math.floor(Math.random() * 4294967296),
         (picture) => isLoaded(media[picture]),
         (picture) => isLoaded(media[picture]),
-        COME
+        COME,
+        (picture) => isLost(media[picture])
       )
   );
   /** The splash's image is still to come; without a splash it counts as landed. */
