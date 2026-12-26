@@ -52,6 +52,15 @@ const PHONE_SHEET_COLUMNS = 4;
 
 const WATERFALL_COLUMNS = 3;
 
+// On trial (26 Dec, the "row alignment" ticket: "columns hang from the top for
+// now; try them vertically centred?"): ?columns=centred, or ?columns=level, where
+// each column is as wide as it takes for all three to end on one line.
+const asked = new URLSearchParams(window.location.search).get("columns");
+const COLUMNS = asked === "centred" || asked === "level" ? asked : null;
+// Level: no column more than this much wider or narrower than a third. Few
+// images would need more, and then the columns stay equal, as today.
+const LEVEL_MOST = 0.12;
+
 // The move between the two views.
 const MOVE_MS = 800;
 const MOVE_EASE = "cubic-bezier(0.42, 0, 0.58, 1)";
@@ -94,17 +103,39 @@ function layOut(items: Item[], mode: Mode, view: View) {
   const inner = view.width - 2 * side;
   const gap = (view.phone ? PHONE_GAP_REM : GAP_REM) * view.rem;
   const column = snap((inner - (WATERFALL_COLUMNS - 1) * gap) / WATERFALL_COLUMNS);
-  const boxes = items.map((item) => ({ width: column, height: snap((column * item.height) / item.width) }));
+  // Which column each image goes in: the shortest so far, all as wide.
+  const heights = new Array<number>(WATERFALL_COLUMNS).fill(0);
+  const columnOf = items.map((item) => {
+    const i = heights.indexOf(Math.min(...heights));
+    heights[i] += snap((column * item.height) / item.width) + gap;
+    return i;
+  });
+  const level = COLUMNS === "level" ? levelWidths(items, columnOf, inner - (WATERFALL_COLUMNS - 1) * gap, gap) : [];
+  const isLevel = level.length > 0 && level.every((w) => Math.abs(w / column - 1) <= LEVEL_MOST);
+  const widths = isLevel ? level.map(snap) : heights.map(() => column);
+  const boxes = items.map((item, k) => ({ width: widths[columnOf[k]], height: snap((widths[columnOf[k]] * item.height) / item.width) }));
 
   if (mode === "waterfall") {
-    const heights = new Array<number>(WATERFALL_COLUMNS).fill(0);
+    const ends = widths.map(() => 0);
+    const starts = widths.map((_, i) => widths.slice(0, i).reduce((sum, w) => sum + w + gap, side));
     const places = items.map((_, k): Place => {
-      const i = heights.indexOf(Math.min(...heights));
-      const place = { x: snap(side + i * (column + gap)), y: snap(top + heights[i]), sx: 1, sy: 1 };
-      heights[i] += boxes[k].height + gap;
+      const i = columnOf[k];
+      const place = { x: snap(starts[i]), y: snap(top + ends[i]), sx: 1, sy: 1 };
+      ends[i] += boxes[k].height + gap;
       return place;
     });
-    return { boxes, places, height: top + Math.max(...heights) - gap + bottom };
+    const longest = Math.max(...ends);
+    if (isLevel) {
+      // Whole pixels leave the columns a few apart at the end: spread over their gaps, a pixel each.
+      const count = widths.map((_, i) => columnOf.filter((c) => c === i).length);
+      const nth = widths.map(() => 0);
+      for (const [k, place] of places.entries()) {
+        const i = columnOf[k];
+        if (count[i] > 1) place.y = snap(place.y + ((longest - ends[i]) * nth[i]++) / (count[i] - 1));
+      }
+    }
+    if (COLUMNS === "centred") for (const [k, place] of places.entries()) place.y = snap(place.y + (longest - ends[columnOf[k]]) / 2);
+    return { boxes, places, height: top + longest - gap + bottom };
   }
 
   const columns = view.phone ? PHONE_SHEET_COLUMNS : SHEET_COLUMNS;
@@ -125,6 +156,20 @@ function layOut(items: Item[], mode: Mode, view: View) {
     };
   });
   return { boxes, places, height: Math.max(view.height, top + sheetHeight + bottom) };
+}
+
+/** Widths that fill the row between them and make every column end at the same height (its images' heights grow with it, its gaps don't). */
+function levelWidths(items: Item[], columnOf: number[], room: number, gap: number) {
+  const shapes = new Array<number>(WATERFALL_COLUMNS).fill(0);
+  const gaps = new Array<number>(WATERFALL_COLUMNS).fill(-gap);
+  for (const [k, item] of items.entries()) {
+    shapes[columnOf[k]] += item.height / item.width;
+    gaps[columnOf[k]] += gap;
+  }
+  if (shapes.some((s) => s === 0)) return [];
+  // height = width × shape + gaps, the same for all, and the widths add up to the room.
+  const height = (room + shapes.reduce((sum, s, i) => sum + gaps[i] / s, 0)) / shapes.reduce((sum, s) => sum + 1 / s, 0);
+  return shapes.map((s, i) => (height - gaps[i]) / s);
 }
 
 /**
