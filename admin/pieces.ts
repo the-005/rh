@@ -39,6 +39,12 @@ export function shots(cuts: number[], duration: number): Piece[] {
 /** The two pieces a video opens with in the cutter, and its automatic preview.
  *  `blanks`: where it's all black or white (blankFinder), so none begins there. */
 export function suggestPieces(cuts: number[], duration: number, blanks: Piece[] = []): Piece[] {
+  const pieces = suggest(cuts, duration, blanks);
+  // Hardly anything but black or white: the pieces it would have had anyway.
+  return pieces.length || !blanks.length ? pieces : suggest(cuts, duration, []);
+}
+
+function suggest(cuts: number[], duration: number, blanks: Piece[]): Piece[] {
   const clear = (t: number) => blanks.find((b) => t >= b.s - 1e-6 && t < b.e - 1e-6)?.e ?? t;
   if (!cuts.length) {
     const len = Math.min(SUGGEST_LEN, duration / 4);
