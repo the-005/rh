@@ -167,6 +167,10 @@ async function compress(src: string, out: string) {
     String(maxWidth),
     "--maxHeight",
     String(maxHeight),
+    // Square pixels: the preset fills the cap whatever the video's shape and
+    // notes how to stretch it back, which the gallery and the stills don't read.
+    // A 4:5 film came out 1440 × 2560 and showed squeezed to 9:16 (26 Dec).
+    "--non-anamorphic",
     "--optimize",
     "-i",
     src,
