@@ -68,7 +68,21 @@ const PHONE_GAP_REM = 0.75;
 // bigger slider to touch (the stylesheet).
 const PHONE = "(max-width: 767px)";
 
-type View = { width: number; height: number; rem: number; phone: boolean; dpr: number };
+// Phones and tablets load the smallest copy of each image that's sharp there
+// (`fileFor`): the 3000px ones came to 7.3MB on a phone, which shows them ~340
+// pixels wide. Laptops load the 3000px files, as before.
+const TOUCH = "(hover: none), (pointer: coarse)";
+
+type View = {
+  width: number;
+  height: number;
+  rem: number;
+  phone: boolean;
+  touch: boolean;
+  dpr: number;
+  /** The most the page has been pinched in, in whole steps: 1 is not at all. */
+  zoom: number;
+};
 type Place = { x: number; y: number; sx: number; sy: number };
 
 // Where every image goes in a view. Every image's box is its waterfall size
@@ -114,13 +128,26 @@ function layOut(items: Item[], mode: Mode, view: View) {
   return { boxes, places, height: Math.max(view.height, top + sheetHeight + bottom) };
 }
 
+/**
+ * The file an image shows. Its box is its waterfall size in both views, so
+ * changing view never changes the file; pinching in to look closer does, to one
+ * that's sharp at that zoom.
+ */
+function fileFor(item: Item, width: number, view: View) {
+  const pixels = width * view.dpr * view.zoom;
+  const copy = view.touch ? item.copies.find((c) => c.width >= pixels) : undefined;
+  return `/${(copy ?? item).url}`;
+}
+
 function measure(main: HTMLElement, stage: HTMLElement): View {
   return {
     width: stage.clientWidth,
     height: main.clientHeight,
     rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 12,
     phone: window.matchMedia(PHONE).matches,
+    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
+    zoom: Math.ceil((window.visualViewport?.scale ?? 1) - 0.05),
   };
 }
 
@@ -131,7 +158,9 @@ export function ResearchPage() {
     height: window.innerHeight,
     rem: 12,
     phone: window.matchMedia(PHONE).matches,
+    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
+    zoom: 1,
   }));
   const mainRef = React.useRef<HTMLElement>(null);
   const stageRef = React.useRef<HTMLDivElement>(null);
@@ -153,16 +182,22 @@ export function ResearchPage() {
         prev.height === next.height &&
         prev.rem === next.rem &&
         prev.phone === next.phone &&
-        prev.dpr === next.dpr
+        prev.touch === next.touch &&
+        prev.dpr === next.dpr &&
+        prev.zoom >= next.zoom
           ? prev
-          : next
+          : { ...next, zoom: Math.max(prev.zoom, next.zoom) }
       );
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(main);
     observer.observe(stage);
-    return () => observer.disconnect();
+    window.visualViewport?.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", update);
+    };
   }, []);
 
   // The move: each image starts where it was drawn and eases to its new place.
@@ -223,7 +258,7 @@ export function ResearchPage() {
             <img
               key={item.url}
               className={styles.image}
-              src={`/${item.url}`}
+              src={fileFor(item, box.width, view)}
               width={item.width}
               height={item.height}
               style={{

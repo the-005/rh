@@ -77,9 +77,10 @@ const OPENED_MS = 2000;
 /** Where the preview is hidden, and with it the split: the list just sits centred. */
 const NO_SPLIT = "(hover: none), (max-width: 53em)";
 
-/** Where the index is the phone's (PhoneIndex): the width at which the rows
- *  become one line of name and year (style.module.css). */
-const PHONE_INDEX = "(max-width: 37.5em)";
+/** Where the index is the phone's (PhoneIndex): on phones, and on every touch
+ *  screen, however wide. A tablet or a phone on its side got the laptop's,
+ *  whose pictures need a cursor: a tap dimmed the other rows and showed none. */
+const PHONE_INDEX = "(max-width: 37.5em), (hover: none), (pointer: coarse)";
 /** How long a phone's row takes to fold open or shut (style.module.css, .phoneOpen). */
 const FOLD_MS = 300;
 /** How tall a phone's strip of images is (style.module.css, .phoneStrip): the
@@ -149,7 +150,7 @@ type Spot = { pos: number; transition: string };
 /** A row, and the cursor's x across it. */
 type Cursor = { index: number; el: HTMLElement; x: number };
 
-/** The index: a phone's own version on a phone-sized screen, the laptop's everywhere else. */
+/** The index: a phone's own version on phones and touch screens, the laptop's everywhere else. */
 export function IndexPage(props: { leaving?: boolean }) {
   return useMediaQuery(PHONE_INDEX) ? <PhoneIndex {...props} /> : <DesktopIndex {...props} />;
 }
