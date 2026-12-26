@@ -167,6 +167,9 @@ function applyColours() {
   const { text } = current;
   const bg = backgroundOf(current);
   document.documentElement.dataset.theme = theme;
+  // Light or dark by what's behind the text, whatever the theme: the greys go by it (src/index.css).
+  const [r, g, b] = channels(bg);
+  document.documentElement.dataset.ground = 0.299 * r + 0.587 * g + 0.114 * b < 128 ? "dark" : "light";
   put("--site-bg", bg === WHITE ? null : bg);
   put("--site-text", text ?? (bg === WHITE ? null : autoText(bg)));
   put("--ink", text ? inkFor(bg, text) : null);
