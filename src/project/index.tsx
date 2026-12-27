@@ -1086,6 +1086,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     }
     const sourceKey = t.sourceKey;
     closingRef.current = true;
+    setInfoOpen(false);
     videos.hideAll();
     setCanvasPaused(false);
     // Stop the strip wherever it is.
@@ -1292,7 +1293,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
       <div className={`${styles.counter} ${phase === "strip" ? styles.counterShown : ""}`}>{counter}</div>
 
-      <Info id={id} open={infoOpen && phase === "strip"} shown={phase === "strip"} onToggle={() => setInfoOpen(!infoOpen)} />
+      <Info id={id} open={infoOpen} shown={phase === "strip"} leaving={phase === "leaving"} onToggle={() => setInfoOpen(!infoOpen)} />
 
       {videos.controls}
 

@@ -67,7 +67,7 @@
   transition: opacity 0.3s ease;
 }
 
-:root[data-theme="dark"] .veil {
+:root[data-ground="dark"] .veil {
   background: color-mix(in srgb, var(--site-bg, #111111) 96%, transparent);
 }
 
@@ -76,26 +76,16 @@
   pointer-events: auto;
 }
 
-/* Hanging from the middle of the screen, where the index plays its row and the
-   videos have their controls. Name and kind, the index's empty middle, year and
-   credits. */
-.row {
+/* The row hangs from the middle of the screen, where the index plays its row and
+   the videos have their controls; one with more credits than fit below it moves
+   up, as far as the top row. */
+.sheet {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
+  inset: 0;
   z-index: 13;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 100px 44vw 100px minmax(0, 1fr);
-  gap: 1.5rem;
-  align-items: start;
-  padding: 20px calc(var(--page-padding, 1.5rem) + 12px);
-  border-top: 1px solid color-mix(in srgb, var(--ink, #eeeeee) calc(var(--line-strength, 0.2) * 100%), transparent);
+  grid-template-rows: minmax(4rem, 1fr) minmax(min-content, 1fr);
   mix-blend-mode: difference;
-  font-family: var(--font-sans);
-  font-size: var(--font-size);
-  font-weight: 300;
-  line-height: 1.25;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -104,12 +94,28 @@
     visibility 0s 0.3s;
 }
 
-.row.open {
+.sheet.open {
   opacity: 1;
   visibility: visible;
   transition:
     opacity 0.3s ease,
     visibility 0s;
+}
+
+/* Name and kind, the index's empty middle, year and credits. */
+.row {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px 44vw 100px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-content: start;
+  align-items: start;
+  padding: 20px calc(var(--page-padding, 1.5rem) + 12px);
+  border-top: 1px solid color-mix(in srgb, var(--ink, #eeeeee) calc(var(--line-strength, 0.2) * 100%), transparent);
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  font-weight: 300;
+  line-height: 1.25;
 }
 
 .name {

@@ -9,7 +9,21 @@ import * as React from "react";
 import { PROJECTS } from "~/src/projects";
 import styles from "./info.module.css";
 
-export function Info({ id, open, shown, onToggle }: { id: string; open: boolean; shown: boolean; onToggle: () => void }) {
+export function Info({
+  id,
+  open,
+  shown,
+  leaving,
+  onToggle,
+}: {
+  id: string;
+  open: boolean;
+  /** The strip is up: the word is there with the counter. */
+  shown: boolean;
+  /** The project is closing. */
+  leaving: boolean;
+  onToggle: () => void;
+}) {
   const p = PROJECTS.find((project) => project.id === id);
   if (!p) return null;
   return (
@@ -24,21 +38,26 @@ export function Info({ id, open, shown, onToggle }: { id: string; open: boolean;
       >
         Info
       </button>
-      <div className={`${styles.veil} ${open ? styles.open : ""}`} aria-hidden="true" />
-      <div className={`${styles.row} ${open ? styles.open : ""}`} aria-hidden={!open}>
-        <span className={styles.name}>{p.title}</span>
-        <span className={`${styles.second} ${styles.kind}`}>{p.kind}</span>
-        <span className={`${styles.second} ${styles.year}`}>{p.year}</span>
-        <div className={styles.credits}>
-          {p.credits.map((c, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list, and a name can be in it twice
-            <React.Fragment key={i}>
-              <span className={styles.second}>{c.role}</span>
-              <span className={styles.name}>{c.name}</span>
-            </React.Fragment>
-          ))}
+      {/* Closing the project, both go at once, as the strip does: fading, they lay over the image's flight home. */}
+      {!leaving && <div className={`${styles.veil} ${open ? styles.open : ""}`} aria-hidden="true" />}
+      {!leaving && (
+        <div className={`${styles.sheet} ${open ? styles.open : ""}`} aria-hidden={!open}>
+          <div className={styles.row}>
+            <span className={styles.name}>{p.title}</span>
+            <span className={`${styles.second} ${styles.kind}`}>{p.kind}</span>
+            <span className={`${styles.second} ${styles.year}`}>{p.year}</span>
+            <div className={styles.credits}>
+              {p.credits.map((c, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a fixed list, and a name can be in it twice
+                <React.Fragment key={i}>
+                  <span className={styles.second}>{c.role}</span>
+                  <span className={styles.name}>{c.name}</span>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
