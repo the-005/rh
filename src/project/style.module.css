@@ -80,7 +80,8 @@
   }
 
   .close {
-    top: 1.25rem;
+    /* Its ink level with the counter's (2px higher, it wasn't: the owner, 26 Dec). */
+    top: calc(1.25rem + 2px);
   }
 }
 

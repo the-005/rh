@@ -490,21 +490,16 @@
   }
 }
 
-/* Phones and touch screens (PhoneIndex): two columns, the name and the year,
-   each on one line, the name cut short with an ellipsis rather than wrapping
+/* Phones and touch screens (PhoneIndex): two columns, the name and the year
    (the owner, 7 Nov: "stick close to the desktop experience. It should be one
    line but maybe we can cut down the columns from 4 to 2 for now. Let's keep
-   the title and the year"). The year sits against the right edge. By the list,
-   not by a width: a tablet gets this index too. */
+   the title and the year"). A name too long for its line wraps, as it does on a
+   laptop, rather than end in an ellipsis (the owner, 26 Dec); the year stays
+   level with its first line, against the right edge. By the list, not by a
+   width: a tablet gets this index too. */
 .phoneList .row {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 1.5rem;
-}
-
-.phoneList .title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .phoneList .year {

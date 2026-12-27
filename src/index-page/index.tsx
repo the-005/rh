@@ -81,6 +81,10 @@ const NO_SPLIT = "(hover: none), (max-width: 53em)";
  *  screen, however wide. A tablet or a phone on its side got the laptop's,
  *  whose pictures need a cursor: a tap dimmed the other rows and showed none. */
 const PHONE_INDEX = "(max-width: 37.5em), (hover: none), (pointer: coarse)";
+/** A phone on its side: a row's pictures would open below the screen (PhoneIndex). */
+const SIDEWAYS_PHONE = "(orientation: landscape) and (max-height: 31.25em)";
+/** …and there this much of the 24px under its pictures may stay off the screen: all of it, and the open row's line ran through the nav. */
+const UNDER_STRIP_PX = 12;
 /** How long a phone's row takes to fold open or shut (style.module.css, .phoneOpen). */
 const FOLD_MS = 300;
 /** How tall a phone's strip of images is (style.module.css, .phoneStrip): the
@@ -1033,17 +1037,23 @@ function PhoneIndex({ leaving = false }: { leaving?: boolean }) {
 
   // Holds row `row` where it is on screen while a row above it folds shut, so
   // the page doesn't seem to scroll: only the rows opening and closing move.
-  // Near the top there's less to scroll back, and the row rises by the rest. A
-  // touch or a wheel lets go.
-  const holdStill = (row: number) => {
+  // Near the top there's less to scroll back, and the row rises by the rest. On
+  // a phone on its side its pictures would open below the screen: the list
+  // scrolls up as it unfolds, so they come into view. A touch or a wheel lets go.
+  const holdStill = (row: number, still: boolean, follows: boolean) => {
     const main = mainRef.current;
     const el = rowsRef.current[row];
     if (!main || !el) return;
     cancelAnimationFrame(hold.current);
-    const top = el.getBoundingClientRect().top;
+    let top = el.getBoundingClientRect().top;
     const start = performance.now();
     const frame = () => {
-      main.scrollTop += el.getBoundingClientRect().top - top;
+      if (still) main.scrollTop += el.getBoundingClientRect().top - top;
+      const below = follows ? el.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom - UNDER_STRIP_PX : 0;
+      if (below > 0) {
+        main.scrollTop += below;
+        top -= below;
+      }
       if (performance.now() - start < FOLD_MS + 100) hold.current = requestAnimationFrame(frame);
     };
     hold.current = requestAnimationFrame(frame);
@@ -1057,7 +1067,9 @@ function PhoneIndex({ leaving = false }: { leaving?: boolean }) {
   };
 
   const openRow = (row: number) => {
-    if ((open !== null && open < row) || (closing !== null && closing < row)) holdStill(row);
+    const above = (open !== null && open < row) || (closing !== null && closing < row);
+    const sideways = window.matchMedia(SIDEWAYS_PHONE).matches;
+    if (above || sideways) holdStill(row, above, sideways);
     if (open !== null) foldAway(open);
     setOpen(row);
   };
