@@ -69,6 +69,7 @@ import {
   VELOCITY_LERP,
 } from "./constants";
 import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
+import { mostSeen, sizeUnderPointer } from "./hover";
 import styles from "./style.module.css";
 import { COME } from "./look";
 import {
@@ -444,7 +445,7 @@ function MediaPlane({
           x: state.x,
           y: state.y,
           z: INITIAL_CAMERA_Z - state.depth,
-          h: homeward && COME ? scale.y : (run?.from.h ?? mesh.scale.y),
+          h: homeward ? scale.y : (run?.from.h ?? mesh.scale.y),
           o: homeward ? 1 : (run?.from.o ?? material.opacity),
         };
         run = heroRunRef.current = {
@@ -625,7 +626,7 @@ function MediaPlane({
     }
 
     // Shrinking away as the index opens, or growing back (view-shrink.ts).
-    const viewScale = galleryScale(regKey, depth) * state.grown;
+    const viewScale = galleryScale(regKey, depth) * state.grown * sizeUnderPointer(state, hovered, cam.frameMs);
     mesh.scale.set(displayScale.x * viewScale, displayScale.y * viewScale, 1);
 
     registryRef.current.set(regKey, state.opacity);
@@ -704,11 +705,8 @@ function MediaPlane({
           // under the pointer, and one click in nine on empty white opened one.
           if (strengthOf(mesh, e.camera) < CLICK_MIN_STRENGTH) return;
 
-          // depthTest is off, so the visually topmost image may not be the closest in 3D.
-          // Yield to any intersected mesh that shows meaningfully more.
-          const mine = strengthOf(mesh, e.camera);
-          const shouldDefer = e.intersections.some((hit) => hit.object !== mesh && strengthOf(hit.object, e.camera) > mine + 0.05);
-          if (shouldDefer) return;
+          // Of images lying over each other, the one you see there, as the cursor says.
+          if (mostSeen(e.intersections.map(({ object }) => ({ object, o: strengthOf(object, e.camera) })))?.object !== mesh) return;
 
           e.stopPropagation();
           stageTransitionSource(regKey);
@@ -940,9 +938,8 @@ const hoverPoint = new THREE.Vector2();
 
 /**
  * The image you'd see and could click under this point (normalised device
- * coordinates), or null. Picked as a click is: the nearest one, unless another
- * under the pointer is clearly more visible (depthTest is off, so the most
- * visible reads as the top one).
+ * coordinates), or null. Picked as a click is: the one that makes up most of
+ * what's seen there (hover.ts).
  */
 function imageUnder(scene: THREE.Scene, camera: THREE.Camera, ndc: { x: number; y: number }): THREE.Object3D | null {
   hoverPoint.set(ndc.x, ndc.y);
@@ -952,9 +949,7 @@ function imageUnder(scene: THREE.Scene, camera: THREE.Camera, ndc: { x: number; 
     .filter(({ object }) => object.userData.clickable && object.visible)
     .map(({ object }) => ({ object, o: strengthOf(object, camera) }))
     .filter(({ o }) => o >= CLICK_MIN_STRENGTH);
-  if (!hits.length) return null;
-  const most = Math.max(...hits.map(({ o }) => o));
-  return hits.find(({ o }) => o >= most - 0.05)?.object ?? null;
+  return mostSeen(hits)?.object ?? null;
 }
 
 type Vec3 = { x: number; y: number; z: number };

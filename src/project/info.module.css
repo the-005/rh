@@ -1,0 +1,184 @@
+/* A project's details on its own page (./info.tsx): the index's open row, with
+   its columns, its 20px, its line and its greys. Text is drawn light and
+   blended by difference, like the index's rows. */
+
+.word {
+  position: absolute;
+  /* Level with the counter; the × and its padding to the right of it. */
+  top: 1rem;
+  right: 4rem;
+  z-index: 20;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  font-weight: 300;
+  line-height: inherit;
+  color: var(--ink, #ffffff);
+  mix-blend-mode: difference;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  /* Comes with the counter. */
+  transition: opacity 0.4s ease;
+}
+
+/* A finger's worth of room around a small word, up to the × and not over it. */
+.word::before {
+  content: "";
+  position: absolute;
+  inset: -14px -10px -14px -14px;
+}
+
+/* At rest and pointed at as the menu's words are, and marked like the page you're on while it's open. */
+.wordShown {
+  opacity: var(--nav-rest, 0.5);
+  pointer-events: auto;
+}
+
+.wordShown:hover,
+.wordOn {
+  opacity: 1;
+}
+
+.wordOn {
+  text-decoration: underline;
+  text-underline-offset: 0.35em;
+}
+
+.word:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 4px;
+}
+
+/* The strip fades nearly into the page's ground, further than under the hold's
+   mask (75%), so the greys can be read over any picture. In dark a bright
+   picture shines through more than a dark one does in light: at 90% the roles
+   were gone over it. */
+.veil {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--site-bg, #ffffff) 90%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  cursor: default;
+  transition: opacity 0.3s ease;
+}
+
+:root[data-ground="dark"] .veil {
+  background: color-mix(in srgb, var(--site-bg, #111111) 96%, transparent);
+}
+
+.veil.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The row hangs from the middle of the screen, where the index plays its row and
+   the videos have their controls; one with more credits than fit below it moves
+   up, as far as the top row. */
+.sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 13;
+  display: grid;
+  grid-template-rows: minmax(4rem, 1fr) minmax(min-content, 1fr);
+  mix-blend-mode: difference;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.3s ease,
+    visibility 0s 0.3s;
+}
+
+.sheet.open {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 0.3s ease,
+    visibility 0s;
+}
+
+/* Name and kind, the index's empty middle, year and credits. */
+.row {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px 44vw 100px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-content: start;
+  align-items: start;
+  padding: 20px calc(var(--page-padding, 1.5rem) + 12px);
+  border-top: 1px solid color-mix(in srgb, var(--ink, #eeeeee) calc(var(--line-strength, 0.2) * 100%), transparent);
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  font-weight: 300;
+  line-height: 1.25;
+}
+
+.name {
+  color: var(--ink, #eeeeee);
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.second {
+  color: var(--ink-2, #666666);
+  min-width: 0;
+}
+
+.year {
+  grid-column: 4;
+}
+
+/* One credit a line: the role at the left, the name at the right. A long role
+   wraps rather than push its name out. */
+.credits {
+  grid-column: 5;
+  display: grid;
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  column-gap: 1.5rem;
+}
+
+.credits .name {
+  text-align: right;
+}
+
+/* Small laptops: a narrower middle, or the credits have no room. */
+@media screen and (max-width: 73em) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) 100px 30vw 60px minmax(0, 1fr);
+  }
+}
+
+@media screen and (min-width: 53em) {
+  .word {
+    top: var(--page-padding, 1.5rem);
+  }
+}
+
+/* Phones and narrow windows: the phone index's open row. */
+@media screen and (max-width: 53em) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .kind {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .year {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+  }
+
+  .credits {
+    grid-column: 1 / -1;
+    margin-top: 12px;
+  }
+}

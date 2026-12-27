@@ -8,7 +8,8 @@ import styles from "./style.module.css";
  * where the page opens (after screenshots of Mark Sommerfeld's grid and the
  * Makeup Archive: small images, a lot of white between them, each centred on
  * its row), and a waterfall of three columns (each image going into the
- * shortest column so far, so the order still reads left to right). Before
+ * shortest column so far, so the order still reads left to right), which start
+ * and end on one line. Before
  * that the notches were 7, 5 and 2 columns, all waterfalls (2 Nov), and before
  * that a free tile width from 50% to one image per row.
  *
@@ -52,6 +53,14 @@ const PHONE_SHEET_COLUMNS = 4;
 
 const WATERFALL_COLUMNS = 3;
 
+// The columns are level at both ends (the owner's pick of three, 26 Dec: "I like
+// levels at both ends"; hanging from the top they ended up to 400px apart, and
+// centred neither edge was straight): each is as wide as it takes for all three
+// to end on one line.
+// No column more than this much wider or narrower than a third. Few images
+// would need more, and then the columns are equal and end where they end.
+const LEVEL_MOST = 0.12;
+
 // The move between the two views.
 const MOVE_MS = 800;
 const MOVE_EASE = "cubic-bezier(0.42, 0, 0.58, 1)";
@@ -68,17 +77,16 @@ const PHONE_GAP_REM = 0.75;
 // bigger slider to touch (the stylesheet).
 const PHONE = "(max-width: 767px)";
 
-// Phones and tablets load the smallest copy of each image that's sharp there
-// (`fileFor`): the 3000px ones came to 7.3MB on a phone, which shows them ~340
-// pixels wide. Laptops load the 3000px files, as before.
-const TOUCH = "(hover: none), (pointer: coarse)";
+// Every screen loads the smallest copy of each image that's sharp there
+// (`fileFor`): the 3000px ones are 7.6MB, on a phone that shows them ~340
+// pixels wide and on a laptop that shows them ~450. Phones since 24 Dec,
+// laptops since 26 Dec.
 
 type View = {
   width: number;
   height: number;
   rem: number;
   phone: boolean;
-  touch: boolean;
   dpr: number;
   /** The most the page has been pinched in, in whole steps: 1 is not at all. */
   zoom: number;
@@ -95,17 +103,38 @@ function layOut(items: Item[], mode: Mode, view: View) {
   const inner = view.width - 2 * side;
   const gap = (view.phone ? PHONE_GAP_REM : GAP_REM) * view.rem;
   const column = snap((inner - (WATERFALL_COLUMNS - 1) * gap) / WATERFALL_COLUMNS);
-  const boxes = items.map((item) => ({ width: column, height: snap((column * item.height) / item.width) }));
+  // Which column each image goes in: the shortest so far, all as wide.
+  const heights = new Array<number>(WATERFALL_COLUMNS).fill(0);
+  const columnOf = items.map((item) => {
+    const i = heights.indexOf(Math.min(...heights));
+    heights[i] += snap((column * item.height) / item.width) + gap;
+    return i;
+  });
+  const level = levelWidths(items, columnOf, inner - (WATERFALL_COLUMNS - 1) * gap, gap);
+  const isLevel = level.length > 0 && level.every((w) => Math.abs(w / column - 1) <= LEVEL_MOST);
+  const widths = isLevel ? level.map(snap) : heights.map(() => column);
+  const boxes = items.map((item, k) => ({ width: widths[columnOf[k]], height: snap((widths[columnOf[k]] * item.height) / item.width) }));
 
   if (mode === "waterfall") {
-    const heights = new Array<number>(WATERFALL_COLUMNS).fill(0);
+    const ends = widths.map(() => 0);
+    const starts = widths.map((_, i) => widths.slice(0, i).reduce((sum, w) => sum + w + gap, side));
     const places = items.map((_, k): Place => {
-      const i = heights.indexOf(Math.min(...heights));
-      const place = { x: snap(side + i * (column + gap)), y: snap(top + heights[i]), sx: 1, sy: 1 };
-      heights[i] += boxes[k].height + gap;
+      const i = columnOf[k];
+      const place = { x: snap(starts[i]), y: snap(top + ends[i]), sx: 1, sy: 1 };
+      ends[i] += boxes[k].height + gap;
       return place;
     });
-    return { boxes, places, height: top + Math.max(...heights) - gap + bottom };
+    const longest = Math.max(...ends);
+    if (isLevel) {
+      // Whole pixels leave the columns a few apart at the end: spread over their gaps, a pixel each.
+      const count = widths.map((_, i) => columnOf.filter((c) => c === i).length);
+      const nth = widths.map(() => 0);
+      for (const [k, place] of places.entries()) {
+        const i = columnOf[k];
+        if (count[i] > 1) place.y = snap(place.y + ((longest - ends[i]) * nth[i]++) / (count[i] - 1));
+      }
+    }
+    return { boxes, places, height: top + longest - gap + bottom };
   }
 
   const columns = view.phone ? PHONE_SHEET_COLUMNS : SHEET_COLUMNS;
@@ -128,6 +157,20 @@ function layOut(items: Item[], mode: Mode, view: View) {
   return { boxes, places, height: Math.max(view.height, top + sheetHeight + bottom) };
 }
 
+/** Widths that fill the row between them and make every column end at the same height (its images' heights grow with it, its gaps don't). */
+function levelWidths(items: Item[], columnOf: number[], room: number, gap: number) {
+  const shapes = new Array<number>(WATERFALL_COLUMNS).fill(0);
+  const gaps = new Array<number>(WATERFALL_COLUMNS).fill(-gap);
+  for (const [k, item] of items.entries()) {
+    shapes[columnOf[k]] += item.height / item.width;
+    gaps[columnOf[k]] += gap;
+  }
+  if (shapes.some((s) => s === 0)) return [];
+  // height = width × shape + gaps, the same for all, and the widths add up to the room.
+  const height = (room + shapes.reduce((sum, s, i) => sum + gaps[i] / s, 0)) / shapes.reduce((sum, s) => sum + 1 / s, 0);
+  return shapes.map((s, i) => (height - gaps[i]) / s);
+}
+
 /**
  * The file an image shows. Its box is its waterfall size in both views, so
  * changing view never changes the file; pinching in to look closer does, to one
@@ -135,7 +178,7 @@ function layOut(items: Item[], mode: Mode, view: View) {
  */
 function fileFor(item: Item, width: number, view: View) {
   const pixels = width * view.dpr * view.zoom;
-  const copy = view.touch ? item.copies.find((c) => c.width >= pixels) : undefined;
+  const copy = item.copies.find((c) => c.width >= pixels);
   return `/${(copy ?? item).url}`;
 }
 
@@ -145,7 +188,6 @@ function measure(main: HTMLElement, stage: HTMLElement): View {
     height: main.clientHeight,
     rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 12,
     phone: window.matchMedia(PHONE).matches,
-    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
     zoom: Math.ceil((window.visualViewport?.scale ?? 1) - 0.05),
   };
@@ -158,7 +200,6 @@ export function ResearchPage() {
     height: window.innerHeight,
     rem: 12,
     phone: window.matchMedia(PHONE).matches,
-    touch: window.matchMedia(TOUCH).matches,
     dpr: window.devicePixelRatio || 1,
     zoom: 1,
   }));
@@ -182,7 +223,6 @@ export function ResearchPage() {
         prev.height === next.height &&
         prev.rem === next.rem &&
         prev.phone === next.phone &&
-        prev.touch === next.touch &&
         prev.dpr === next.dpr &&
         prev.zoom >= next.zoom
           ? prev
@@ -194,9 +234,12 @@ export function ResearchPage() {
     observer.observe(main);
     observer.observe(stage);
     window.visualViewport?.addEventListener("resize", update);
+    // Moved to a sharper screen: the page's size may stay the same.
+    window.addEventListener("resize", update);
     return () => {
       observer.disconnect();
       window.visualViewport?.removeEventListener("resize", update);
+      window.removeEventListener("resize", update);
     };
   }, []);
 

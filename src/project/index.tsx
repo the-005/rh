@@ -19,6 +19,7 @@ import {
   setHomePicture,
   swapTransitionSource,
 } from "./transition-origin";
+import { Info } from "./info";
 import styles from "./style.module.css";
 import { nearestVideo, PHONE, useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
@@ -205,6 +206,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const [dragging, setDragging] = React.useState(false);
   // All of the strip is showing (held or pinched), with the mask on it.
   const [overview, setOverview] = React.useState(false);
+  // The project's details are open over the strip (./info).
+  const [infoOpen, setInfoOpen] = React.useState(false);
   // Images that started as their canvas copy and have since been swapped for
   // the full-size file.
   const [upgraded, setUpgraded] = React.useState<ReadonlySet<number>>(() => new Set());
@@ -1130,6 +1133,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     }
     const sourceKey = t.sourceKey;
     closingRef.current = true;
+      setInfoOpen(false);
     const video = videos.goHome(k0);
     setHomePicture(video && "picture" in video ? { ...video, key: sourceKey } : null);
     setCanvasPaused(false);
@@ -1184,6 +1188,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         if (e.key === "Escape") closeOverview(true);
         return;
       }
+      // The details are open: Escape puts them away and the project stays.
+      if (infoOpen && e.key === "Escape") {
+        setInfoOpen(false);
+        return;
+      }
       // Escape is a bail-out, so it stays live even mid-move — the choreographed
       // exit needs a settled strip to work from, so interrupt with a plain fade.
       // Pressed again while the plane waits for its picture (up to
@@ -1193,6 +1202,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       const step = mainLen * KEY_STEP_FRAC;
       const forward = e.key === "ArrowRight" || (vertical && e.key === "ArrowDown");
       const back = e.key === "ArrowLeft" || (vertical && e.key === "ArrowUp");
+      if ((forward || back) && infoOpen) setInfoOpen(false);
       if (forward) scrollTo(scrollRef.current.target + step);
       if (back) scrollTo(scrollRef.current.target - step);
     };
@@ -1206,6 +1216,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       // must not turn into the browser's back gesture.
       e.preventDefault();
       if (phase !== "strip" || busy || ovRef.current.on) return;
+      if (infoOpen) setInfoOpen(false);
       // Either axis moves the strip, so a mouse wheel works as well as a trackpad.
       const raw = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
       const px = e.deltaMode === 1 ? raw * 16 : e.deltaMode === 2 ? raw * mainLen : raw;
@@ -1223,6 +1234,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     if (phase !== "strip" || busy || (e.pointerType === "mouse" && e.button !== 0)) return;
     if ((e.target as HTMLElement).closest("button, [data-vui]")) return;
     e.preventDefault();
+    // Open details close on a press anywhere, and it does nothing else.
+    if (infoOpen) {
+      setInfoOpen(false);
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Another finger on all of the strip: the mask carries on from where the hand is now.
@@ -1326,6 +1342,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       </button>
 
       <div className={`${styles.counter} ${phase === "strip" ? styles.counterShown : ""}`}>{counter}</div>
+
+      <Info id={id} open={infoOpen} shown={phase === "strip"} leaving={phase === "leaving"} onToggle={() => setInfoOpen(!infoOpen)} />
 
       {videos.controls}
 

@@ -41,7 +41,7 @@
   line-height: 1;
   cursor: pointer;
   padding: 0.25rem 0.5rem;
-  opacity: 0.45;
+  opacity: var(--close-rest, 0.45);
   z-index: 20;
   transition: opacity 0.15s;
 }
