@@ -35,10 +35,6 @@ export type Way = {
   /** One that's taller than this share of the screen takes at least this long to be all there (0: as any other). */
   large: number;
   calmly: number;
-  /** Where two rest one over the other they drift apart (composer.ts, parts). */
-  parts: boolean;
-  /** …over this long. */
-  drifts: number;
   /** Next to each other on the way in, two are at least this far apart in depth: at one depth they appeared "all at once" (laptop and phone)… */
   between: [number, number];
   /** …and so are the images of one scene or family, from this to this. */
@@ -73,8 +69,6 @@ export const OPENS: Way = {
   nearby: 190,
   large: 0.2,
   calmly: 1050,
-  parts: true,
-  drifts: 700,
   between: [85, 85],
   within: [
     [74, 86],

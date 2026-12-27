@@ -345,7 +345,6 @@ function MediaPlane({
     // The composer moves it, whether or not its picture has arrived (SceneController).
     if (!heroTw) {
       state.depth = placed.depth;
-      // Two that rest one over the other drift apart (composer.ts, parts).
       state.x = placed.x;
       state.y = placed.y;
       // Nothing drawn yet.

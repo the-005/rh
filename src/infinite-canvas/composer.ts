@@ -85,8 +85,6 @@ export type Run = {
   nearby?: boolean;
   /** It's open far enough to be clearly seen. */
   opened?: boolean;
-  /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
-  drift?: { x: number; y: number; ms: number; done: number };
   shown?: number;
 };
 
@@ -328,13 +326,6 @@ const SLIVER = 0.4;
 const SPLASH_GONE = 460;
 /** An image that has come home from its project is the last to make way until it's scrolled this far on. */
 const HOME_FOR = 30;
-/** Two that rest one over the other drift apart over this long, to this far between them (in halves of the screen's height)… */
-const PARTS_MS = 900;
-const PARTED = 0.03;
-/** …and no farther than this; where there's no room for that, the farther one goes. */
-const PARTS_WITHIN = 0.7;
-const PARTS_EVERY_MS = 60;
-
 /** While the opening is composed a frame spends this many milliseconds on it: a phone four times slower still answers in between. */
 const OPENING_MS = 10;
 /** It's composed as if scrolled to from this far back. */
@@ -427,9 +418,6 @@ export class Composer {
   /** The splash's image, which shrinks away through the middle as the gallery is first scrolled. */
   private splash: Run | null = null;
   private splashAt = 0;
-  /** When it last looked for two that rest one over the other (parts). */
-  private partedAt = 0;
-  private partsAt = 0;
   /** When the last two were half open, the latest first (Way.queue). */
   private opened = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   /** It has been dragged: until then nothing here changes how it scrolls. */
@@ -614,10 +602,10 @@ export class Composer {
         // behind was gone in a blink as they drew closer.
         const { behind } = this.rules;
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
-        // (With `parts`, not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
+        // (Not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
         // Where nothing fades, one that's there stays there: covered for a moment, it was gone and back in a fifth of a second.
-        if (this.way.parts && run.here && run.depth > FOCUS) continue;
-        const passes = !this.way.parts || run.depth < FOCUS || (run.here && !run.recedes);
+        if (run.here && run.depth > FOCUS) continue;
+        const passes = run.depth < FOCUS || (run.here && !run.recedes);
         if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
@@ -627,7 +615,6 @@ export class Composer {
       if (clear < 0.5 && (run.here || run.gaveWay !== undefined)) run.gaveWay = now;
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
-    if (this.way.parts) this.parts(eye, now, resting && !panning, held);
     // One whose picture is still on its way counts: as a visit starts, others came up beside it until the view was full.
     const there = shown.filter(({ run }) => (run.here || !this.hasCome(run.picture)) && run.clear > 0.5 && run.depth < FOCUS);
     const filled = there.some(({ run }) => run.middle) || this.splashHolds();
@@ -684,7 +671,7 @@ export class Composer {
     const way = this.way;
     const at = clamp((way.far - run.depth) / (way.far - way.full), 0, 1);
     const still = rest > 0.5;
-    const covered = way.parts && run.depth > FOCUS && run.clear < 0.5;
+    const covered = run.depth > FOCUS && run.clear < 0.5;
     const off = !run.on || run.out || covered;
     const to = off ? 0 : run.clear;
     const room = run.room ?? 1;
@@ -755,82 +742,6 @@ export class Composer {
     if (come >= HALF_OPEN && !run.opened) this.opened = [this.time, this.opened[0]];
     run.opened = come >= HALF_OPEN;
     return { strength: come > 0 ? run.room : 0, size: eased(come) };
-  }
-
-  /**
-   * Photos may pass over each other, but none rests there (25 Dec; the owner: "I don't mind overlapping, but at one point
-   * they gotta separate"): two dark ones lay over each other for 21 seconds. As the gallery comes to rest the farther one
-   * drifts off to the nearest free place, and stays there: scrolled back, it's where it was last seen.
-   */
-  private parts(eye: Eye, now: number, resting: boolean, held: Run | null) {
-    // Not while a project is open: nothing is looked at then, and it would jump as it's closed.
-    const passed = Math.min(50, now - this.partsAt);
-    this.partsAt = now;
-    for (const run of this.runs) {
-      if (!run.drift) continue;
-      run.drift.ms += passed;
-      const done = eased(run.drift.ms / (this.way.drifts ?? PARTS_MS));
-      run.x += run.drift.x * (done - run.drift.done);
-      run.y += run.drift.y * (done - run.drift.done);
-      run.drift.done = done;
-      if (done >= 1) run.drift = undefined;
-    }
-    if (!resting || now - this.partedAt < PARTS_EVERY_MS) return;
-    this.partedAt = now;
-    const there = this.runs.filter((run) => run.on && run.here && !run.out && run.clear > 0.5 && run.settles !== 0);
-    // Where each will be, in halves of the screen's height.
-    const spot = (run: Run) => {
-      const left = run.drift ? 1 - run.drift.done : 0;
-      const k = 1 / (run.depth * eye.halfY);
-      return {
-        x: (run.x + (run.drift?.x ?? 0) * left - eye.x) * k,
-        y: (run.y + (run.drift?.y ?? 0) * left - eye.y) * k,
-        w: (run.width / 2) * k,
-        h: (run.height / 2) * k,
-      };
-    };
-    // The cursor's lean moves them against each other a little (PARALLAX_AMOUNT).
-    const gap = (a: Box, b: Box, deepA: number, deepB: number) =>
-      Math.max(Math.abs(a.x - b.x) - a.w - b.w, Math.abs(a.y - b.y) - a.h - b.h) - (8 * Math.abs(1 / deepA - 1 / deepB)) / eye.halfY;
-    const wide = eye.halfX / eye.halfY;
-    const tall = wide < 1;
-    for (const far of [...there].sort((a, b) => b.depth - a.depth)) {
-      if (far.drift) continue;
-      const its = spot(far);
-      const over = there.find((run) => run !== far && run.depth <= far.depth && gap(its, spot(run), far.depth, run.depth) < 0);
-      if (!over) continue;
-      const free = (run: Run) => {
-        const from = spot(run);
-        const others = there.filter((other) => other !== run).map((other) => ({ box: spot(other), depth: other.depth }));
-        for (let r = 0.03; r <= PARTS_WITHIN; r += 0.03)
-          for (let k = 0; k < 16; k++) {
-            const x = r * Math.cos((k * Math.PI) / 8);
-            const y = r * Math.sin((k * Math.PI) / 8);
-            const to = { ...from, x: from.x + x, y: from.y + y };
-            // It stays on its side of the middle, or it would turn round, and in the window.
-            if (tall ? to.y * from.y < 0 : to.x * from.x < 0) continue;
-            if (Math.abs(to.x) > Math.max(wide * 0.95, Math.abs(from.x)) || Math.abs(to.y) > Math.max(0.95, Math.abs(from.y))) continue;
-            if (!others.every((other) => gap(to, other.box, run.depth, other.depth) > PARTED)) continue;
-            const deep = run.depth * eye.halfY;
-            if (this.splash && this.inSplashWay({ ...run, x: run.x + x * deep, y: run.y + y * deep }, eye)) continue;
-            return { x, y };
-          }
-        return null;
-      };
-      // The one under the cursor stays where it is, and one just home from its project.
-      const stays = (run: Run) => run === held || this.isHome(run);
-      const [first, second] = stays(far) ? [over, far] : [far, over];
-      const mover = [first, second].find((run) => !stays(run) && !run.drift && free(run));
-      const to = mover && free(mover);
-      if (mover && to) {
-        const k = mover.depth * eye.halfY;
-        mover.drift = { x: to.x * k, y: to.y * k, ms: 0, done: 0 };
-      } else if (!over.drift && !stays(far)) {
-        // No room anywhere: in the distance it fades away slowly, nearer it steps back.
-        if (far.depth > FOCUS) far.settles = 0;
-        else far.out = true;
-      }
-    }
   }
 
   /** Just home from its project: it was hidden as it landed where another lay in front, "once, on exit, the image never appeared" (the owner). */
