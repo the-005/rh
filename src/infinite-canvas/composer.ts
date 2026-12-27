@@ -21,7 +21,7 @@
  * No three.js and no page in here, so it runs on its own for testing.
  */
 
-import { type Way as Coming, OPENS } from "./come";
+import { type Way as Coming, FADES } from "./come";
 import { FAMILIES, SCENES_TALL, SCENES_WIDE, type Spot } from "./scenes";
 
 export type Shape = { aspect: number; project?: string };
@@ -76,15 +76,15 @@ export type Run = {
   home?: number;
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
   fills?: boolean;
-  /** How it opens (come.ts): how far it has come, 0 to 1; what it leaves another that slides over it; what it
+  /** How it comes into sight (come.ts): how far it has come, 0 to 1; what it leaves another that slides over it; what it
    *  does once the gallery rests (all there, or gone); it goes away, the way the gallery scrolls; it did as it came, so it came from the camera; how much of it is on screen. */
   come?: number;
   room?: number;
   settles?: 0 | 1;
   recedes?: boolean;
   nearby?: boolean;
-  /** It's open far enough to be clearly seen. */
-  opened?: boolean;
+  /** A drag brought it in, over the edge. */
+  slides?: boolean;
   shown?: number;
 };
 
@@ -99,22 +99,21 @@ type Way = { scroll: 1 | -1 } | { x: number; y: number };
 /** An image as it stands on screen: middle and half its size, with the screen's edges at -1 and 1. */
 type Box = { x: number; y: number; w: number; h: number };
 
-/** Where images open, by how deep they are (come.ts): all there from here… */
-export const FOG_NEAR = OPENS.full;
+/** Where images come into sight, by how deep they are (come.ts): all there from here… */
+export const FOG_NEAR = FADES.full;
 /** …first seen here. */
-export const FOG_FAR = OPENS.far;
+export const FOG_FAR = FADES.far;
 /** What's nearer than this counts as in view. */
-export const FOCUS = OPENS.focus;
+export const FOCUS = FADES.focus;
 /** Deeper than this nothing shows at all. */
-const SEES = OPENS.gone;
+const SEES = FADES.gone;
 /** From this deep on an image is as good as gone while the gallery moves… */
-const LOST = OPENS.lost;
+const LOST = FADES.lost;
 /** …at this depth it has clearly arrived… */
-const ARRIVED = OPENS.arrived;
+const ARRIVED = FADES.arrived;
 /** …and here it's as good as all there. */
-const SOLID = OPENS.solid;
+const SOLID = FADES.solid;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const eased = (t: number) => clamp(t, 0, 1) ** 2 * (3 - 2 * clamp(t, 0, 1));
 
 /** The numbers a composition goes by. Sizes are shares of the screen's height at 300 deep, so they hold on any screen. */
 export type Rules = {
@@ -210,8 +209,8 @@ const PHONE: Rules = {
   tall: true,
 };
 
-/** Where the fog lies for the camera (scene.tsx): images open in it (come.ts). */
-export const SIGHT = { near: OPENS.full, far: OPENS.gone };
+/** Where the fog lies for the camera (scene.tsx): images fade in within it (come.ts). */
+export const SIGHT = { near: FADES.full, far: FADES.gone };
 
 /** The rules for a screen that's taller than it's wide or not. */
 export const rulesFor = (tall: boolean): Rules => (tall ? PHONE : LAPTOP);
@@ -270,8 +269,6 @@ const BARE = 0.005;
 /** A drag's landing is composed again when it turns out to lie this much elsewhere (closer, what's there still does: at
  *  14 all of it was thrown away as the glide ended, just as the scroll set off)… */
 const LANDS_ELSEWHERE = 60;
-/** Where a drag lands the view covers at least this share of the screen (furnish). */
-const LANDS_ON = 0.13;
 /** …by images that are still there this much scroll further on. */
 const ENDURES = 90;
 /** What holds the middle along a drag is at least this tall, as a share of Rules.anchor: 26% of the screen on a laptop. */
@@ -314,12 +311,6 @@ const MOST_RUNS = 4000;
 /** One that's asked to make way fades over this long, and is back over that long (scene.tsx: FADE_MS). */
 const STEPS_BACK_MS = 100;
 const STEPS_UP_MS = 79;
-/** An image that opens is clearly seen from this far on its way, at two fifths of its size. */
-const HALF_OPEN = 0.43;
-/** Smaller than this share of the screen's height it's a dot. */
-const A_DOT = 0.025;
-/** One that lets two others go first opens at this much of its pace. */
-const SLOWER = 0.2;
 /** Less of it than this on screen as it slides in over the edge: it's there at once. */
 const SLIVER = 0.4;
 /** The splash's image (scene.tsx, SplashPlane) is as good as gone from this deep, and no photo lies in its way until then. */
@@ -413,13 +404,11 @@ export class Composer {
   private glides = false;
   private was: { x: number; y: number } | null = null;
   /** How images come into sight (come.ts); and how far the gallery moved through depth this frame. */
-  private readonly way: Coming = OPENS;
+  private readonly way: Coming = FADES;
   private stride = 0;
   /** The splash's image, which shrinks away through the middle as the gallery is first scrolled. */
   private splash: Run | null = null;
   private splashAt = 0;
-  /** When the last two were half open, the latest first (Way.queue). */
-  private opened = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   /** It has been dragged: until then nothing here changes how it scrolls. */
   private landed = false;
   /** Since when nothing has held the middle, not counting pans. */
@@ -494,7 +483,7 @@ export class Composer {
   private wider(rules: Rules): Rules {
     this.asked = rules;
     this.turns = { ...this.turns, ms: this.way.turn[rules.tall ? 1 : 0], within: this.way.within[rules.tall ? 1 : 0] };
-    return { ...rules, most: rules.most + this.way.more, covers: this.way.covers?.[rules.tall ? 1 : 0] ?? rules.covers };
+    return { ...rules, most: rules.most + this.way.more, covers: this.way.covers[rules.tall ? 1 : 0] };
   }
 
   /** The splash's image: this deep and this large, in the middle. Null once it's out of the way, or never came. */
@@ -603,8 +592,6 @@ export class Composer {
         const { behind } = this.rules;
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
         // (Not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
-        // Where nothing fades, one that's there stays there: covered for a moment, it was gone and back in a fifth of a second.
-        if (run.here && run.depth > FOCUS) continue;
         const passes = run.depth < FOCUS || (run.here && !run.recedes);
         if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
@@ -662,12 +649,11 @@ export class Composer {
   }
 
   /**
-   * As an image opens (come.ts): how strongly an image shows, and how large it is by its own size. How far it has
-   * come follows the depth it travels, not the clock, so nothing blinks as the scroll slows or turns: it comes from the
+   * How strongly an image shows as it comes into sight (come.ts). How far it has come follows the depth it travels, not the clock, so nothing blinks as the scroll slows or turns: it comes from the
    * far end in step with its depth, one let in late or from the camera from nothing over `over`, and one that goes away
    * is gone by the far end. `near` is what the camera's side leaves of it, `rest` 1 as nothing moves through depth.
    */
-  coming(run: Run, near: number, rest: number, ms: number, halfY: number): { strength: number; size: number } {
+  coming(run: Run, near: number, rest: number, ms: number): number {
     const way = this.way;
     const at = clamp((way.far - run.depth) / (way.far - way.full), 0, 1);
     const still = rest > 0.5;
@@ -690,9 +676,10 @@ export class Composer {
       run.come = 0;
       run.settles = undefined;
       const deep = still ? run.depth >= FOCUS : at <= 0 || (run.recedes && run.depth > way.full && (run.shown ?? 1) > SLIVER);
-      if (deep || near < ASKS) return { strength: 0, size: 1 };
-      if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return { strength: 0, size: 1 };
+      if (deep || near < ASKS) return 0;
+      if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return 0;
       const back = run.gaveWay !== undefined && this.time - run.gaveWay < BACK_AFTER_MS;
+      const known = run.seen;
       const inFog = !this.panning && run.depth > SOLID;
       this.unseen(run, 1, 1, {
         starting: this.time - (this.began ?? this.time) < 300,
@@ -700,17 +687,20 @@ export class Composer {
         inFog,
         back,
       });
-      if (!run.here) return { strength: 0, size: 1 };
+      if (!run.here) return 0;
       // Sliding in over the screen's edge it's there at once.
       if ((run.recedes || this.panning || this.glides) && (run.shown ?? 1) < SLIVER) run.come = still ? 1 : at;
       if (still) run.settles = 1;
+      run.slides = (this.panning || this.glides) && (run.shown ?? 1) < 0.9;
       run.nearby = !!run.recedes;
+      // Back from behind the camera, where it was a moment ago: faded in anew, it was a large pale ghost.
+      if (run.nearby && known && run.depth < 1.3 * run.whole) run.come = 1;
     } else {
       let come = run.come ?? 0;
       if (still) {
         // Nothing stands there pale: it's all there after a while, or gone if it was on its way out, and stays so.
         run.settles ??= run.depth > FOCUS && come < (run.recedes ? 0.4 : 0.15) ? 0 : 1;
-        come = clamp(come + (run.settles ? ms : -ms) / way.rests, 0, 1);
+        come = clamp(come + (run.settles ? ms : -ms) / (run.slides ? way.slides : way.rests), 0, 1);
       } else {
         run.settles = undefined;
         if (run.recedes && run.depth > way.leaves)
@@ -719,29 +709,18 @@ export class Composer {
           // One from the camera goes on to be all there, however deep it is by then.
           const to = run.nearby ? 1 : at;
           const over = run.nearby ? way.nearby : run.depth < way.full ? way.overNear : way.over;
-          const steady = !way.steady ? 0 : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
+          const steady = run.slides ? way.slides : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
           const step = Math.max(this.stride / over, steady ? ms / steady : 0);
           if (come < to) come = Math.min(to, come + step);
         }
       }
-      // A large one takes its time, however fast the scroll: near the camera it was there in a tenth of a second.
-      const from = run.come ?? 0;
-      if (way.large && come > from && run.height / (2 * run.depth * halfY) > way.large) come = Math.min(come, from + ms / way.calmly);
-      // Not a third at once: while two have only just opened, one that isn't half open yet takes its time (but not as a dot).
-      const queue = way.queue[this.rules.tall ? 1 : 0];
-      const dot = (run.height * eased(from)) / (2 * run.depth * halfY) < A_DOT;
-      if (queue && come > from && !dot && from < HALF_OPEN && this.time - this.opened[1] < queue)
-        come = from + (come - from) * SLOWER;
       run.come = come;
       if (come <= 0.004 && (still || run.recedes)) {
         run.here = false;
         this.here--;
       }
     }
-    const come = run.come ?? 0;
-    if (come >= HALF_OPEN && !run.opened) this.opened = [this.time, this.opened[0]];
-    run.opened = come >= HALF_OPEN;
-    return { strength: come > 0 ? run.room : 0, size: eased(come) };
+    return (run.come ?? 0) ** way.fainter * run.room;
   }
 
   /** Just home from its project: it was hidden as it landed where another lay in front, "once, on exit, the image never appeared" (the owner). */
@@ -772,7 +751,7 @@ export class Composer {
   /** Beside another that goes the same way, and nearly as deep: they'd come in as one (come.ts, between). */
   private together(run: Run, eye: Eye) {
     const away = this.away(run, eye);
-    const between = this.way.between[this.rules.tall ? 1 : 0] ?? 0;
+    const between = this.way.between[this.rules.tall ? 1 : 0];
     return this.near.some((other) => {
       const apart = other.depth - run.depth;
       if (other === this.splash || Math.abs(apart) >= between || this.away(other, eye) !== away || this.aside(other))
@@ -1747,7 +1726,7 @@ export class Composer {
       const same = this.away(other, eye) === away;
       // Going the same way they keep their distance in depth; else they pass each other.
       const from = this.nearest(run) * 0.92;
-      const till = this.way.apart || LOST + 12;
+      const till = this.way.apart;
       for (let depth = from; depth < till; depth += 7) {
         const deep = same ? other.depth + depth - run.depth : other.depth + run.depth - depth;
         if (deep < this.nearest(other) * 0.92 || deep > till) continue;
@@ -2099,7 +2078,7 @@ export class Composer {
     const view = this.sample(way, 0, there, true);
     if (view.moving >= this.rules.most || this.bringing(there) >= AT_ONCE) return false;
     const [one, other] = this.halves(view, there);
-    const lacks = (this.way.lands ?? LANDS_ON) - one - other;
+    const lacks = this.way.lands - one - other;
     const empty = one < BARE || other < BARE;
     if (lacks <= 0 && !empty && view.middle) return false;
     const side = one < other ? -1 : 1;

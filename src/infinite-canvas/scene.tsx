@@ -285,13 +285,12 @@ function MediaPlane({
     y: placed.y,
     /** The media item whose texture has finished loading. */
     readyFor: null as MediaItem | null,
-    /** How it opens (come.ts): what the camera's side leaves of it, how far it has come to the cursor (hover) and
-     *  back from a project (lit), and its size by its own (the composer's). */
+    /** How it comes into sight (come.ts): what the camera's side leaves of it, and how far it has come to the cursor
+     *  (held) and back from a project (lit). */
     near: 0,
     held: 0,
     lit: 1,
     shows: 0,
-    grown: 1,
   });
 
   // The picture it was placed with: given another (composer.ts, standIns) it's a new plane.
@@ -424,7 +423,6 @@ function MediaPlane({
             readyPreview(loopUrl, loopTime(home.item, home.at));
           }
           placed.come = 1;
-          state.grown = 1;
         }
         const slot = slotNow();
         // Turned back before it landed (Escape mid-flight): from as strong as it is.
@@ -550,11 +548,9 @@ function MediaPlane({
       const dark = hidden || isDimmedPlane(regKey);
       state.lit = hidden ? 0 : lerp(state.lit, dark ? 0 : 1, ease(FADE_MS));
       if (!dark) {
-        const halfY = Math.tan(((_state.camera as THREE.PerspectiveCamera).fov * Math.PI) / 360);
-        const { strength, size } = composer.coming(placed, nearFade, cam.rest, cam.frameMs, halfY);
+        const strength = composer.coming(placed, nearFade, cam.rest, cam.frameMs);
         state.held = lerp(state.held, hovered ? HOVER_GAIN : 0, ease(FADE_MS));
         state.shows = strength > 0 ? state.near * lerp(strength, 1, state.held) : 0;
-        state.grown = size;
       }
       state.opacity = state.shows * state.lit;
     }
@@ -574,8 +570,7 @@ function MediaPlane({
       if (may && galleryShown()) {
         const cam = _state.camera.position;
         const distance = Math.max(1, Math.hypot(at[12] - cam.x, at[13] - cam.y, at[14] - cam.z));
-        // By its size now: a dot just opening took a place from one that's there.
-        wantPreview(loopUrl, (state.opacity * displayScale.y * state.grown) / distance);
+        wantPreview(loopUrl, (state.opacity * displayScale.y) / distance);
       }
       // Standing still (the index opens, or four others play) it keeps the
       // frame it's on. A film that has just come home, the frame it was closed
@@ -590,7 +585,7 @@ function MediaPlane({
     }
 
     // Shrinking away as the index opens, or growing back (view-shrink.ts).
-    const viewScale = galleryScale(regKey, depth) * state.grown * sizeUnderPointer(state, hovered, cam.frameMs);
+    const viewScale = galleryScale(regKey, depth) * sizeUnderPointer(state, hovered, cam.frameMs);
     mesh.scale.set(displayScale.x * viewScale, displayScale.y * viewScale, 1);
 
     registryRef.current.set(regKey, state.opacity);
