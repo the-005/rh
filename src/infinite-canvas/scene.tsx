@@ -575,7 +575,8 @@ function MediaPlane({
       if (may && galleryShown()) {
         const cam = _state.camera.position;
         const distance = Math.max(1, Math.hypot(at[12] - cam.x, at[13] - cam.y, at[14] - cam.z));
-        wantPreview(loopUrl, (state.opacity * displayScale.y) / distance);
+        // By its size now: a dot just opening took a place from one that's there.
+        wantPreview(loopUrl, (state.opacity * displayScale.y * state.grown) / distance);
       }
       // Standing still (the index opens, or four others play) it keeps the
       // frame it's on. A film that has just come home, the frame it was closed
