@@ -21,7 +21,7 @@
  * No three.js and no page in here, so it runs on its own for testing.
  */
 
-import { type Way as Coming, WAYS } from "./come";
+import { type Way as Coming, OPENS } from "./come";
 import { FAMILIES, SCENES_TALL, SCENES_WIDE, type Spot } from "./scenes";
 
 export type Shape = { aspect: number; project?: string };
@@ -81,9 +81,7 @@ export type Run = {
   settles?: 0 | 1;
   recedes?: boolean;
   nearby?: boolean;
-  /** A drag brought it in, over the edge. */
-  slides?: boolean;
-  /** It's open far enough to be clearly seen (Way.opens). */
+  /** It's open far enough to be clearly seen. */
   opened?: boolean;
   /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
   drift?: { x: number; y: number; ms: number; done: number };
@@ -291,8 +289,8 @@ const LAPTOP_FARTHER = farther(LAPTOP, { from: 0.065, to: 0.1 }, 0.28, 0.13);
 const PHONE_FARTHER = farther(PHONE, { from: 0.065, to: 0.09 }, 0.2, 0.14);
 
 /** Where the fog lies in this look (seeTo). */
-export const fogOf = (look: Kind, come: keyof typeof WAYS | null = null) =>
-  come ? { near: WAYS[come].full, far: WAYS[come].gone } : look === "site" ? { near: 325, far: 405 } : { near: 560, far: 680 };
+export const fogOf = (look: Kind, come = false) =>
+  come ? { near: OPENS.full, far: OPENS.gone } : look === "site" ? { near: 325, far: 405 } : { near: 560, far: 680 };
 
 /** The rules for this look, on a screen that's taller than it's wide or not. */
 export function rulesFor(look: Kind, tall: boolean): Rules {
@@ -561,13 +559,13 @@ export class Composer {
     look: Kind = "site",
     hasCome: (picture: number) => boolean = () => true,
     atOnce: AtOnce = 3,
-    come: keyof typeof WAYS | null = null
+    come = false
   ) {
     this.kind = look;
     this.atOnce = atOnce;
     this.turns = TURNS[atOnce];
     seeTo(fogOf(look));
-    this.way = come && look !== "site" ? WAYS[come] : null;
+    this.way = come && look !== "site" ? OPENS : null;
     if (this.way) seeWay(this.way);
     this.shapes = shapes;
     this.rules = this.wider(rules);
@@ -699,7 +697,7 @@ export class Composer {
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
         // (With `parts`, not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
         // Where nothing fades, one that's there stays there: covered for a moment, it was gone and back in a fifth of a second.
-        if (this.way?.parts && this.way.opens && run.here && run.depth > FOCUS) continue;
+        if (this.way?.parts && run.here && run.depth > FOCUS) continue;
         const passes = !this.way?.parts || run.depth < FOCUS || (run.here && !run.recedes);
         if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
@@ -844,12 +842,8 @@ export class Composer {
       const deep = still ? run.depth >= FOCUS : at <= 0 || (run.recedes && run.depth > way.full && (run.shown ?? 1) > SLIVER);
       if (deep || near < ASKS) return { strength: 0, size: 1 };
       if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return { strength: 0, size: 1 };
-      // Large and near, never seen before: not until it's farther off.
-      const waits = way.first > 0 && !run.seen && !!run.recedes && !!run.inside;
-      if (waits && run.height / (2 * run.depth * halfY) > way.first) return { strength: 0, size: 1 };
       const back = run.gaveWay !== undefined && this.time - run.gaveWay < BACK_AFTER_MS;
-      const known = run.seen;
-      const inFog = waits || (!this.panning && run.depth > SOLID);
+      const inFog = !this.panning && run.depth > SOLID;
       this.unseen(run, 1, 1, {
         starting: this.time - (this.began ?? this.time) < 300,
         full: this.here >= this.rules.most,
@@ -860,16 +854,13 @@ export class Composer {
       // Sliding in over the screen's edge it's there at once.
       if ((run.recedes || this.panning || this.glides) && (run.shown ?? 1) < SLIVER) run.come = still ? 1 : at;
       if (still) run.settles = 1;
-      run.slides = way.slides > 0 && (this.panning || this.glides) && (run.shown ?? 1) < 0.9;
       run.nearby = !!run.recedes;
-      // Back from behind the camera, where it was a moment ago.
-      if (way.returns && run.nearby && known && run.depth < 1.3 * run.whole) run.come = 1;
     } else {
       let come = run.come ?? 0;
       if (still) {
         // Nothing stands there pale: it's all there after a while, or gone if it was on its way out, and stays so.
         run.settles ??= run.depth > FOCUS && come < (run.recedes ? 0.4 : 0.15) ? 0 : 1;
-        come = clamp(come + (run.settles ? ms : -ms) / (run.slides ? way.slides : way.rests), 0, 1);
+        come = clamp(come + (run.settles ? ms : -ms) / way.rests, 0, 1);
       } else {
         run.settles = undefined;
         if (run.recedes && run.depth > way.leaves)
@@ -878,7 +869,7 @@ export class Composer {
           // One from the camera goes on to be all there, however deep it is by then.
           const to = run.nearby ? 1 : at;
           const over = run.nearby ? way.nearby : run.depth < way.full ? way.overNear : way.over;
-          const steady = !way.steady ? 0 : run.slides ? way.slides : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
+          const steady = !way.steady ? 0 : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
           const step = Math.max(this.stride / over, steady ? ms / steady : 0);
           if (come < to) come = Math.min(to, come + step);
         }
@@ -900,8 +891,7 @@ export class Composer {
     const come = run.come ?? 0;
     if (come >= HALF_OPEN && !run.opened) this.opened = [this.time, this.opened[0]];
     run.opened = come >= HALF_OPEN;
-    if (way.opens) return { strength: come > 0 ? run.room : 0, size: eased(come) };
-    return { strength: come ** way.fainter * run.room, size: 1 };
+    return { strength: come > 0 ? run.room : 0, size: eased(come) };
   }
 
   /**
@@ -2175,9 +2165,6 @@ export class Composer {
     if (!stays) return 0;
     // One that never reaches the screen's edge dissolves where it stands, or comes up there: the larger, the odder.
     const upThere = this.enters(run, eye) <= this.nearest(run) * 1.02;
-    // Never first seen large (come.ts, b): a large one comes from the distance, or slides in over the edge.
-    if (upThere && this.way?.first && run.size === "large" && "scroll" in way && this.away(run, eye) === way.scroll > 0)
-      return Number.POSITIVE_INFINITY;
     if (upThere) cost += run.size === "large" ? 2.5 : run.size === "medium" ? 1 : 0;
     if (bigFor) {
       // Large ones take turns left, centre and right (top, middle and bottom on a phone).
