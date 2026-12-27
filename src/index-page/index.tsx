@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry } from "~/src/projects";
+import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry, SMALL_PREVIEWS } from "~/src/projects";
 import { fetchAhead, getReady, stopFetching, timeArrival, whenHere } from "./pictures";
 import styles from "./style.module.css";
 
@@ -1185,7 +1185,7 @@ function StripImage({ url, first }: { url: string; first: boolean }) {
   const r = ASPECTS.get(url) ?? 0.8;
   const small = `/${CANVAS_COPIES.get(url) ?? url}`;
   const style = { "--r": r } as React.CSSProperties;
-  const preview = PREVIEWS.get(url);
+  const preview = SMALL_PREVIEWS.get(url) ?? PREVIEWS.get(url);
   if (preview) return <StripVideo src={`/${preview}`} poster={small} style={style} />;
   // A copy's width in pixels: its long side, or less for an upright image.
   const across = (long: number) => Math.round(r >= 1 ? long : long * r);
@@ -1407,6 +1407,59 @@ const letIn = (id: number) => (prev: Layer[]) =>
     : prev;
 const drop = (id: number) => (prev: Layer[]) => prev.filter((layer) => layer.id !== id);
 
+/** How long a video is up before its loop is fetched: one the cursor only passes keeps its still, the loop's first frame. */
+const LOOP_AFTER_MS = 150;
+
+/**
+ * A video's looping preview, over its still (the poster). Fetched once it has
+ * been up a moment, and given up as it goes: crossing PR-01's row used to
+ * download every one of its 29 loops to the end (26 Dec).
+ */
+function LoopLayer({
+  ref,
+  src,
+  leaving,
+  ...props
+}: React.VideoHTMLAttributes<HTMLVideoElement> & {
+  ref: (el: HTMLElement | null) => void;
+  src: string;
+  leaving: boolean;
+}) {
+  const own = React.useRef<HTMLVideoElement>(null);
+  // Gone again before that: it fades out as its still.
+  React.useEffect(() => {
+    const video = own.current;
+    if (!video || leaving) return;
+    const timer = window.setTimeout(() => {
+      video.src = src;
+      video.play().catch(() => {});
+    }, LOOP_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [src, leaving]);
+  React.useEffect(() => {
+    const video = own.current;
+    return () => {
+      if (!video?.src) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, []);
+  return (
+    <video
+      ref={(el) => {
+        own.current = el;
+        ref(el);
+      }}
+      {...props}
+      muted
+      loop
+      playsInline
+      preload="auto"
+    />
+  );
+}
+
 /**
  * Image changes crossfade, after Estudio Além (estudioalem.com), whose loop is
  * Swiper's `fade` effect: images stacked in one place, the incoming fading in
@@ -1524,7 +1577,7 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
     // standing in until the preview's first frame arrives.
     const preview = PREVIEWS.get(layer.src);
     return preview ? (
-      <video key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} autoPlay muted loop playsInline />
+      <LoopLayer key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} leaving={layer.left !== null} />
     ) : (
       <img key={layer.id} {...props} src={fileFor(layer.src)} alt="" decoding="async" />
     );

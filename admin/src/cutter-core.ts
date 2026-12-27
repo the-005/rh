@@ -15,7 +15,7 @@
  */
 
 import { ALL_FORMATS, CanvasSink, Input, type InputVideoTrack, UrlSource } from "mediabunny";
-import { cutDetector, shots as shotsOf, suggestPieces } from "../pieces.ts";
+import { blankFinder, cutDetector, shots as shotsOf, suggestPieces } from "../pieces.ts";
 import { PIECE_MIN, PREVIEW_MAX, type Piece } from "../shared.ts";
 
 const NEW_PIECE = 2; // length of a piece added with "Add piece", s
@@ -47,9 +47,10 @@ export type CutterOptions = {
   url: string;
   // Cuts found before (instant reopening), and the pieces last saved.
   cuts?: number[];
+  blanks?: Piece[];
   pieces?: Piece[];
   status: (text: string) => void;
-  foundCuts: (cuts: number[]) => void;
+  foundCuts: (cuts: number[], blanks: Piece[]) => void;
   save: (pieces: Piece[]) => Promise<void>;
 };
 
@@ -65,6 +66,8 @@ type Video = {
   w: number;
   h: number;
   cuts: number[];
+  // Where it's all black or white: no suggested piece begins there.
+  blanks: Piece[];
   scanned: boolean;
   thumbs: { t: number; c: CanvasImageSource & { width: number; height: number } }[];
   sel: number;
@@ -116,6 +119,7 @@ export function mountCutter(o: CutterOptions) {
         w: track.displayWidth,
         h: track.displayHeight,
         cuts: o.cuts ? [...o.cuts] : [],
+        blanks: o.blanks ?? [],
         scanned: false,
         thumbs: [],
         sel: -1,
@@ -126,12 +130,13 @@ export function mountCutter(o: CutterOptions) {
       view = { a: 0, b: duration };
       playT = 0;
       render();
-      makeThumbs();
+      makeThumbs().catch(() => {}); // a filmstrip with gaps; cuts still say if the video can't be read
       if (o.cuts) ready();
-      else findCuts();
+      else await findCuts();
     } catch (error) {
       if (input && cur?.input !== input) input.dispose();
       if (!alive) return;
+      // Lost while it was finding cuts, it stood at "Finding cuts 35%" for good.
       setStatus(error instanceof Error ? error.message : "Couldn't open this video");
       for (const b of buttons()) b.disabled = true;
     }
@@ -142,7 +147,7 @@ export function mountCutter(o: CutterOptions) {
     if (!cur) return;
     cur.scanned = true;
     setStatus("");
-    cur.pieces = o.pieces?.length ? o.pieces.map((p) => ({ ...p })) : suggestPieces(cur.cuts, cur.duration);
+    cur.pieces = o.pieces?.length ? o.pieces.map((p) => ({ ...p })) : suggestPieces(cur.cuts, cur.duration, cur.blanks);
     el.playButton.disabled = false;
     el.saveButton.disabled = false;
     render();
@@ -174,7 +179,7 @@ export function mountCutter(o: CutterOptions) {
   let thumbTimer = 0;
   const thumbsSoon = () => {
     window.clearTimeout(thumbTimer);
-    thumbTimer = window.setTimeout(() => alive && makeThumbs(), 180);
+    thumbTimer = window.setTimeout(() => alive && makeThumbs().catch(() => {}), 180);
   };
 
   function cellTimes() {
@@ -223,6 +228,7 @@ export function mountCutter(o: CutterOptions) {
     const sctx = small.getContext("2d", { willReadFrequently: true });
     if (!sctx) return;
     const detect = cutDetector(video.fps);
+    const blank = blankFinder();
     let frame = 0;
     for await (const wc of sink.canvases()) {
       if (!alive) return;
@@ -231,6 +237,7 @@ export function mountCutter(o: CutterOptions) {
       const y = new Float32Array(W * H);
       for (let i = 0; i < y.length; i++) y[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
       const cut = detect(y, wc.timestamp);
+      blank.frame(y, wc.timestamp);
       if (cut !== null) {
         video.cuts.push(cut);
         renderTicks();
@@ -238,7 +245,8 @@ export function mountCutter(o: CutterOptions) {
       if (++frame % 15 === 0) setStatus(`Finding cuts ${Math.round((wc.timestamp / video.duration) * 100)}%`);
     }
     if (!alive) return;
-    o.foundCuts(video.cuts);
+    video.blanks = blank.done(video.duration);
+    o.foundCuts(video.cuts, video.blanks);
     ready();
   }
 
@@ -488,6 +496,14 @@ export function mountCutter(o: CutterOptions) {
   };
   el.track.addEventListener("pointerdown", onDown);
   disposers.push(() => el.track.removeEventListener("pointerdown", onDown));
+  // A piece's × by keyboard: a click that no pointer made.
+  const onKeyClick = (e: MouseEvent) => {
+    const target = e.target as HTMLElement;
+    const piece = e.detail === 0 && target.closest(".del") ? (target.closest(".piece") as HTMLElement | null) : null;
+    if (piece) removePiece(Number(piece.dataset.i));
+  };
+  el.track.addEventListener("click", onKeyClick);
+  disposers.push(() => el.track.removeEventListener("click", onKeyClick));
 
   on(window, "pointermove", (e) => {
     if (!drag || !cur) return;
@@ -547,14 +563,17 @@ export function mountCutter(o: CutterOptions) {
     renderReadout();
   });
 
-  on(window, "pointerup", () => {
+  const letGo = () => {
     if (!drag) return;
     drag = null;
     el.root.classList.remove("dragging");
     hideTip();
     renderTicks();
     edited();
-  });
+  };
+  on(window, "pointerup", letGo);
+  // A touch the phone takes for itself ends without one.
+  on(window, "pointercancel", letGo);
 
   /* ---------- Showing frames and playing the loop ---------- */
 
@@ -668,6 +687,8 @@ export function mountCutter(o: CutterOptions) {
 
   on(window, "keydown", (e) => {
     if ((e.target as HTMLElement | null)?.closest?.("input")) return;
+    // Space on a button presses that button: on Save Preview it played the loop instead.
+    if (e.key === " " && (e.target as HTMLElement | null)?.closest?.("button, a")) return;
     if (!cur) return;
     if (e.key === " ") {
       e.preventDefault();

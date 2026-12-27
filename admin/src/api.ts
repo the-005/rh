@@ -59,7 +59,7 @@ export const api = {
   cutter: () => call<CutterRow[]>("GET", "/api/cutter"),
   plan: (project: string, item: string) =>
     call<PreviewPlan>("GET", `/api/previews/${encodeURIComponent(project)}/${encodeURIComponent(item)}`),
-  savePlan: (project: string, item: string, body: { cuts?: number[]; pieces?: Piece[] }) =>
+  savePlan: (project: string, item: string, body: { cuts?: number[]; blanks?: Piece[]; pieces?: Piece[] }) =>
     call<PreviewPlan>("PUT", `/api/previews/${encodeURIComponent(project)}/${encodeURIComponent(item)}`, body),
   splash: () => call<Splash>("GET", "/api/splash"),
   saveSplash: (body: { item: string; file: string; original: string; size: number }) => call<Splash>("PUT", "/api/splash", body),

@@ -8,6 +8,7 @@ import {
   beginHeroTween,
   clearPendingTransition,
   getHeroScreenRect,
+  getLentPicture,
   getPendingTransition,
   hideTransitionSource,
   holdTransition,
@@ -15,10 +16,11 @@ import {
   releaseTransition,
   returnCanvas,
   setCanvasPaused,
+  setHomePicture,
   swapTransitionSource,
 } from "./transition-origin";
 import styles from "./style.module.css";
-import { useStripVideos } from "./videos";
+import { nearestVideo, PHONE, useStripVideos } from "./videos";
 import { frameClock } from "~/src/frame-clock";
 import { getSettings } from "~/src/settings/store";
 import { MEDIA } from "~/src/work/data";
@@ -172,6 +174,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // What was clicked, kept from the first render; cleared from the module-level
   // store once the page is up.
   const transitionRef = React.useRef(getPendingTransition());
+  // The video that was clicked, as it plays in the gallery.
+  const lentRef = React.useRef(getLentPicture());
   React.useEffect(clearPendingTransition, []);
   // Opened from the canvas, a plane flies in; opened by its link, nothing does.
   const flew = Boolean(transitionRef.current?.sourceKey);
@@ -383,6 +387,19 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     return best;
   };
 
+  // On a phone the video that plays (videos.tsx), where it's over the middle of
+  // the screen, is the one you're on: it's what goes home on closing.
+  const nearRef = React.useRef<number | null>(null);
+  const [nearest, setNearest] = React.useState<number | null>(null);
+  const overMiddle = (pos: number) => {
+    const k = PHONE ? nearRef.current : null;
+    const L = layoutRef.current;
+    // Not at either end, where it's the end image, whatever else is showing (imageAt).
+    if (k === null || pos <= END_SLOP_PX || pos >= L.maxScroll - END_SLOP_PX) return null;
+    const middle = pos + L.mainLen / 2;
+    return L.starts[k] <= middle && middle <= L.starts[k] + L.lengths[k] ? k : null;
+  };
+
   const applyScroll = (at: number, arrived = false) => {
     // Never past the last image: a window made smaller shortens the strip under
     // a glide or a fling that's still on its way to the old end.
@@ -392,7 +409,14 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       rowRef.current.style.transform = layoutRef.current.vertical
         ? `translate3d(0, ${-pos}px, 0)`
         : `translate3d(${-pos}px, 0, 0)`;
-    const k = imageAt(pos);
+    if (PHONE) {
+      const near = nearestVideo(images, layoutRef.current, pos, nearRef.current);
+      if (near !== nearRef.current) {
+        nearRef.current = near;
+        setNearest(near);
+      }
+    }
+    const k = videos.heldAt(pos) ?? overMiddle(pos) ?? imageAt(pos);
     if (k !== currentRef.current) {
       currentRef.current = k;
       setCurrent(k);
@@ -456,6 +480,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const videos = useStripVideos({
     items: images,
     current,
+    nearest,
     active: phase === "strip" && !busy && !overview,
     centre: (k) => {
       const L = layoutRef.current;
@@ -478,7 +503,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // strip is scrolled to (the mask's part of it), S0 where it was when it
   // opened. M: the mask's start in the arrival row. anchor: where the hand was
   // along the strip, so the mask moves as far as the hand does.
-  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, moving: false });
+  const ovRef = React.useRef({ on: false, closing: false, e: 1, S: 0, S0: 0, M: 0, anchor: 0, moving: false, opening: false });
 
   // Where a point along the strip sits in the arrival row: images shrink into
   // it, and the gaps between them stay GAP. stripAt is the way back.
@@ -572,7 +597,13 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     dragRef.current = null;
     pressRef.current = null;
     const S = scrollRef.current.pos;
-    Object.assign(o, { on: true, closing: false, e: 1, S, S0: S, M: rowAt(S), anchor: handAlong() });
+    Object.assign(o, { on: true, closing: false, e: 1, S, S0: S, M: rowAt(S), anchor: handAlong(), opening: true });
+    // Two fingers' moves come one after the other: opened on the first one's, the
+    // other's moved the mask, on a long project by more than an image.
+    requestAnimationFrame(() => {
+      o.anchor = handAlong();
+      o.opening = false;
+    });
     setOverview(true);
     setDragging(true);
     zoomOverview(0);
@@ -581,7 +612,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // The mask goes as far along the row as the hand does, and the counter follows it.
   const moveOverview = () => {
     const o = ovRef.current;
-    if (!o.on || o.closing) return;
+    if (!o.on || o.closing || o.opening) return;
     const L = layoutRef.current;
     const at = handAlong();
     o.M = clamp(o.M + (at - o.anchor), rowAt(0), rowAt(L.maxScroll));
@@ -623,6 +654,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   // screen mid-strip lays it out the other way round: it carries on from the
   // image you were on, centred in the window, so it stays the current one
   // (at the start of a wide window the next image would count as current).
+  const middleOf = (k: number) => clamp((starts[k] ?? 0) + (lengths[k] ?? 0) / 2 - mainLen / 2, 0, maxScroll);
   const wasVertical = React.useRef(vertical);
   React.useEffect(() => {
     const turned = wasVertical.current !== vertical;
@@ -646,8 +678,18 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     if (turned) {
       stopScroll();
       const k = currentRef.current;
-      const at = clamp((starts[k] ?? 0) + (lengths[k] ?? 0) / 2 - mainLen / 2, 0, maxScroll);
+      const at = middleOf(k);
       s.target = at;
+      videos.moved(at);
+      applyScroll(at);
+      return;
+    }
+    // A video fitted to the screen stays in the middle of it.
+    if (videos.fitted !== null) {
+      stopScroll();
+      const at = middleOf(videos.fitted);
+      s.target = at;
+      videos.moved(at);
       applyScroll(at);
       return;
     }
@@ -758,9 +800,11 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
         riseIn(all().filter((el) => el !== hero));
       };
 
+      videos.arrive(lentRef.current);
       const reveal = () => {
         requestAnimationFrame(() => {
           if (canceled || closingRef.current) return;
+          videos.landed();
           hero.style.transition = "none";
           hero.style.opacity = "";
           // Two frames of overlap before dropping the plane: the DOM image must
@@ -798,6 +842,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
       // If the plane never arrives (edge: it unmounted), force the end state.
       const failSafe = setTimeout(() => {
         if (closingRef.current) return;
+        videos.landed();
         hero.style.transition = "";
         hero.style.opacity = "";
         handedRef.current = true;
@@ -810,6 +855,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
 
       return () => {
         canceled = true;
+        videos.dropCarry();
         handedRef.current = false;
         clearTimeout(failSafe);
         setCanvasPaused(false);
@@ -1008,7 +1054,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
   const fadeClose = () => {
     closingRef.current = true;
     waitingRef.current = false;
-    videos.hideAll();
+    videos.quiet();
     releaseTransition();
     const overlay = overlayRef.current;
     if (overlay) {
@@ -1044,6 +1090,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     closingRef.current = true;
     // The page's copy may just have come up over the plane.
     if (heroImgRef.current) heroImgRef.current.style.opacity = "0";
+    videos.turnBack();
     beginHeroTween(sourceKey, from, FLIGHT_MS, landed, "out");
     after(CANVAS_RETURN_MS, returnCanvas);
     after(FLIGHT_MS + 400, landed);
@@ -1083,7 +1130,8 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     }
     const sourceKey = t.sourceKey;
     closingRef.current = true;
-    videos.hideAll();
+    const video = videos.goHome(k0);
+    setHomePicture(video && "picture" in video ? { ...video, key: sourceKey } : null);
     setCanvasPaused(false);
     // Stop the strip wherever it is.
     stopScroll();
@@ -1102,7 +1150,9 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
     const flyHome = () => {
       if (!waitingRef.current) return;
       waitingRef.current = false;
-      const r = hero.getBoundingClientRect();
+      // A video fitted to the screen is smaller than its place in the strip.
+      const r = video && "rect" in video ? video.rect() : hero.getBoundingClientRect();
+      video?.leave();
       // Setting the tween before un-hiding means the plane never draws a frame
       // at its old pin.
       beginHeroTween(
@@ -1316,7 +1366,7 @@ export function ProjectPage({ id, onClose }: { id: string; onClose: () => void }
                 poster={`/${img.midUrl}`}
                 // Fitted: longer than the window along the strip, it scales down to fit it.
                 style={videos.fitted === k && lengths[k] > mainLen ? { transform: `scale(${mainLen / lengths[k]})` } : undefined}
-                onPlaying={(e) => e.currentTarget.classList.add(styles.videoOn)}
+                onPlaying={() => videos.playing(k)}
               />
             )}
           </div>

@@ -13,11 +13,11 @@
  * from storage, through the site's /media/ route.
  */
 
-import { type Copies, keys, previewStatusId, type Project, type Splash, type Status, shownOnSite } from "./shared.ts";
+import { type Copies, keys, previewStatusId, type Piece, type Project, type Splash, type Status, shownOnSite } from "./shared.ts";
 
 // One picture on the site: the shape src/infinite-canvas/types.ts calls a
-// MediaItem. A video is its first frame as a picture (for the gallery, the
-// index and the strip's resting state), plus the video itself and, once one
+// MediaItem. A video is its loop's first frame as a picture (for the gallery,
+// the index and the strip's resting state), plus the video itself and, once one
 // is made, its looping preview.
 export type SiteMedia = {
   url: string;
@@ -29,6 +29,8 @@ export type SiteMedia = {
   type?: "video";
   video?: string;
   preview?: string;
+  previewSmall?: string;
+  pieces?: Piece[];
 };
 
 export type SiteInfo = { name?: string; kind?: string; year?: string; credits?: { role: string; name: string }[] };
@@ -114,13 +116,17 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
           project: id,
         });
       } else {
-        // A video shows once it's compressed and has its first frame as a picture.
+        // A video shows once it's compressed and has its still.
         if (state?.state !== "done" || !state.video || !state.copies) continue;
-        const preview = status[previewStatusId(item.id)];
+        const made = status[previewStatusId(item.id)];
+        const preview = made?.state === "done" ? made : made?.before;
+        // Its stills are made again under the same names with a preview made by
+        // hand: a new address then, as for the preview below.
+        const v = preview?.state === "done" && preview.still ? `?v=${encodeURIComponent(preview.at)}` : "";
         out.push({
-          url: media(state.copies.full),
-          midUrl: media(state.copies.mid),
-          canvasUrl: media(state.copies.canvas),
+          url: media(state.copies.full) + v,
+          midUrl: media(state.copies.mid) + v,
+          canvasUrl: media(state.copies.canvas) + v,
           width: state.width ?? 0,
           height: state.height ?? 0,
           project: id,
@@ -130,7 +136,13 @@ export async function buildSite(bucket: R2Bucket): Promise<SiteData> {
           // for a day (worker/site.ts): when it was made goes in its address,
           // so new cuts are a new file to them.
           ...(preview?.state === "done" && preview.video
-            ? { preview: `${media(preview.video)}?v=${encodeURIComponent(preview.at)}` }
+            ? {
+                preview: `${media(preview.video)}?v=${encodeURIComponent(preview.at)}`,
+                ...(preview.small ? { previewSmall: `${media(preview.small)}?v=${encodeURIComponent(preview.at)}` } : {}),
+                // Which parts of the film are in it, as it was made (new cuts
+                // may be saved and still waiting).
+                ...(preview.pieces ? { pieces: preview.pieces } : {}),
+              }
             : {}),
         });
       }

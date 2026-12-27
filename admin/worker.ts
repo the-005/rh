@@ -253,7 +253,7 @@ async function saveProject(request: Request, env: Env, ctx: ExecutionContext, id
     ...(status[item.id]?.video ? [status[item.id]?.video as string] : []),
     keys.process(id, item.id),
     keys.cutter(id, item.id),
-    ...(item.type === "video" ? [keys.preview(id, item.id), keys.plan(id, item.id), keys.processPreview(id, item.id)] : []),
+    ...(item.type === "video" ? [keys.preview(id, item.id), keys.previewSmall(id, item.id), keys.plan(id, item.id), keys.processPreview(id, item.id)] : []),
   ]);
   if (deletions.length) await env.MEDIA.delete(deletions);
 
@@ -273,7 +273,7 @@ async function saveProject(request: Request, env: Env, ctx: ExecutionContext, id
       return queues.map((key) => writeJson(env, key, entry));
     })
   );
-  // Videos compressed before they got a still (their first frame, which the
+  // Videos compressed before they got a still (the picture of it the
   // site shows) go round again, while their original is still in storage.
   const stillless = (
     await Promise.all(
@@ -509,24 +509,34 @@ async function previews(request: Request, env: Env, ctx: ExecutionContext, id: s
   const project = await readJson<Project>(env, keys.project(id));
   const item = project?.items.find((i) => i.id === itemId && i.type === "video");
   if (!project || !item) return fail("No such video.", 404);
-  const body = (await request.json()) as { cuts?: unknown; pieces?: unknown };
-  const plan = (await readJson<PreviewPlan>(env, planKey)) ?? {};
+  const body = (await request.json()) as { cuts?: unknown; blanks?: unknown; pieces?: unknown };
+  const plan: PreviewPlan = {};
   if (Array.isArray(body.cuts)) plan.cuts = body.cuts.map(Number).filter(Number.isFinite).slice(0, 5000);
+  if (Array.isArray(body.blanks))
+    plan.blanks = body.blanks
+      .map((p) => ({ s: Number(p?.s), e: Number(p?.e) }))
+      .filter((p) => Number.isFinite(p.s) && Number.isFinite(p.e))
+      .slice(0, 5000);
   if (body.pieces !== undefined) {
     const pieces = cleanPieces(body.pieces);
     if (typeof pieces === "string") return fail(pieces);
     if (!(await env.MEDIA.head(keys.video(id, itemId)))) return fail("The video is still being compressed.");
     plan.pieces = pieces;
     plan.saved = new Date().toISOString();
-    // Saved by hand: no longer the automatic suggestion.
-    delete plan.auto;
     const entry: QueueEntry = { project: id, item: itemId, type: "preview", file: item.file, pieces };
     await writeJson(env, keys.processPreview(id, itemId), entry);
     await env.MEDIA.delete(keys.cutter(id, itemId));
     startProcessing(env, ctx);
   }
-  await writeJson(env, planKey, plan);
-  return json(plan);
+  // Over what's there now: the cuts, saved as they're found, and pieces saved
+  // in the same moment (or in two tabs) undid one another.
+  const written = await updateJson<PreviewPlan>(env.MEDIA, planKey, (current) => {
+    const next = { ...current, ...plan };
+    // Saved by hand: no longer the automatic suggestion.
+    if (plan.pieces) delete next.auto;
+    return next;
+  });
+  return json(written);
 }
 
 // A file from storage, with ranges so a video can play and seek.

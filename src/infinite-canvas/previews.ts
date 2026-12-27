@@ -8,8 +8,9 @@
  * priority (how visible and how close it is). Only the MAX_PLAYING most wanted
  * previews play, one <video> per preview however many planes show it; the
  * rest pause, and a preview nobody has wanted for a while lets its video go.
- * A plane shows the preview only once it's actually playing, so the still
- * never gives way to a blank or frozen frame.
+ * A plane shows the preview from its first frame on, so the still never gives
+ * way to a blank, and one that stops (the index opens, four others play) keeps
+ * the frame it's on.
  */
 
 import * as THREE from "three";
@@ -20,10 +21,21 @@ const RELEASE_MS = 8000;
 // With no frames for this long (the canvas paused under a page), all pause.
 const STALL_MS = 600;
 
-type Entry = { video: HTMLVideoElement; texture: THREE.VideoTexture; playing: boolean; wanted: number };
+type Entry = {
+  video: HTMLVideoElement;
+  texture: THREE.VideoTexture;
+  playing: boolean;
+  /** Its first frame (or, moved to another moment, that one) has come out of the video. */
+  drawn: boolean;
+  wanted: number;
+  /** A project page has it, or it waits for its image to land: nothing here starts, stops or frees it. */
+  lent: boolean;
+};
 
 const entries = new Map<string, Entry>();
 let requests = new Map<string, number>();
+/** Previews that stand still for now but stay on screen. */
+let kept = new Set<string>();
 // Planes drawing a preview this frame and last, for the diagnostic below.
 let shownNow = 0;
 let shownLast = 0;
@@ -36,12 +48,54 @@ export function wantPreview(url: string, priority: number) {
 }
 
 /** The preview's texture, once its video is playing; otherwise null. A
- *  plane that gets one is counted as showing it. */
-export function previewTexture(url: string): THREE.Texture | null {
+ *  plane that gets one is counted as showing it. With `held` one that stands
+ *  still counts too, on the frame it's on. */
+export function previewTexture(url: string, held = false): THREE.Texture | null {
   const entry = entries.get(url);
-  if (!entry?.playing) return null;
+  if (!entry?.drawn || !(held || entry.playing)) return null;
   shownNow++;
   return entry.texture;
+}
+
+/** A plane shows its preview standing still: it isn't played, nor let go. */
+export const keepPreview = (url: string) => void kept.add(url);
+
+/** Its video, for the project page to show until the film is there, if it has a frame to show. */
+export function lendPreview(url: string): HTMLVideoElement | null {
+  const entry = entries.get(url);
+  if (!entry?.drawn) return null;
+  entry.lent = true;
+  return entry.video;
+}
+
+/** Has the preview ready at `at` seconds, standing still until it's given back:
+ *  an image is on its way home, and it goes on from there. */
+export function readyPreview(url: string, at: number) {
+  const entry = entries.get(url) ?? create(url);
+  entry.lent = true;
+  entry.drawn = false;
+  const { video } = entry;
+  video.pause();
+  const move = () => {
+    video.addEventListener("seeked", () => whenDrawn(entry), { once: true });
+    video.currentTime = at;
+  };
+  if (video.readyState >= 1) move();
+  else video.addEventListener("loadedmetadata", move, { once: true });
+}
+
+export function giveBackPreview(url: string) {
+  const entry = entries.get(url);
+  if (!entry?.lent) return;
+  entry.lent = false;
+  entry.wanted = performance.now();
+}
+
+/** The picture a video goes home as: the frame it was closed on. */
+export function pictureTexture(picture: HTMLCanvasElement): THREE.Texture {
+  const texture = new THREE.CanvasTexture(picture);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 // A read-only look at what's playing, for checking the gallery from the
@@ -51,6 +105,17 @@ export function previewTexture(url: string): THREE.Texture | null {
   planes: shownLast,
   videos: [...entries].map(([url, e]) => ({ url, playing: e.playing, time: Number(e.video.currentTime.toFixed(2)) })),
 });
+
+// "playing" says it runs, not that a frame has come out: drawn before one has,
+// the image was black for a frame or two.
+function whenDrawn(entry: Entry) {
+  const drawn = () => {
+    entry.texture.needsUpdate = true;
+    entry.drawn = true;
+  };
+  if ("requestVideoFrameCallback" in entry.video && entry.video.readyState < 2) entry.video.requestVideoFrameCallback(drawn);
+  else drawn();
+}
 
 function create(url: string): Entry {
   const video = document.createElement("video");
@@ -64,9 +129,10 @@ function create(url: string): Entry {
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = false;
-  const entry: Entry = { video, texture, playing: false, wanted: 0 };
+  const entry: Entry = { video, texture, playing: false, drawn: false, wanted: performance.now(), lent: false };
   video.addEventListener("playing", () => {
     entry.playing = true;
+    if (!entry.drawn && !entry.lent) whenDrawn(entry);
   });
   video.addEventListener("pause", () => {
     entry.playing = false;
@@ -74,7 +140,7 @@ function create(url: string): Entry {
   entries.set(url, entry);
   if (!watchdog) {
     watchdog = window.setInterval(() => {
-      if (performance.now() - lastFrame > STALL_MS) for (const e of entries.values()) e.video.pause();
+      if (performance.now() - lastFrame > STALL_MS) for (const e of entries.values()) if (!e.lent) e.video.pause();
     }, 300);
   }
   return entry;
@@ -90,6 +156,8 @@ function release(url: string, entry: Entry) {
 
 /** Once a frame, before the planes: play the most wanted, pause the rest. */
 export function decidePreviews(now: number) {
+  // The time the gallery was covered doesn't count: they go on where they were.
+  if (now - lastFrame > STALL_MS) for (const entry of entries.values()) entry.wanted += now - lastFrame;
   lastFrame = now;
   shownLast = shownNow;
   shownNow = 0;
@@ -103,11 +171,13 @@ export function decidePreviews(now: number) {
   for (const url of chosen) {
     const entry = entries.get(url) ?? create(url);
     entry.wanted = now;
-    if (entry.video.paused) entry.video.play().catch(() => {});
+    if (entry.video.paused && !entry.lent) entry.video.play().catch(() => {});
   }
   for (const [url, entry] of entries) {
-    if (chosen.has(url)) continue;
+    if (chosen.has(url) || entry.lent) continue;
+    if (kept.has(url)) entry.wanted = now;
     if (!entry.video.paused) entry.video.pause();
     if (now - entry.wanted > RELEASE_MS) release(url, entry);
   }
+  kept = new Set();
 }

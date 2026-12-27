@@ -9,7 +9,12 @@
  * (the join between them and the restart give the loop its two cuts), placed a
  * quarter and three fifths of the way through; with cuts, each starts on the
  * first frame of a shot and stays inside it, up to 4 s each and 10 s in all;
- * with none, two 4 s pieces (shorter in a short video) at those same places.
+ * with none, two 4 s pieces (shorter in a short video) at those same places;
+ * where it cuts so fast that its shots can't hold them (PR-07, seven cuts a
+ * second), pieces of several shots, from one cut to another.
+ * None begins on a black or white frame (26 Dec): it moves on to the first
+ * frame there's something to see in, as the loop's first frame is also the
+ * picture the gallery and the index show of the video.
  */
 
 import { PIECE_MIN, PREVIEW_MAX, type Piece } from "./shared.ts";
@@ -33,24 +38,45 @@ export function shots(cuts: number[], duration: number): Piece[] {
   return out;
 }
 
-/** The two pieces a video opens with in the cutter, and its automatic preview. */
-export function suggestPieces(cuts: number[], duration: number): Piece[] {
+/** The two pieces a video opens with in the cutter, and its automatic preview.
+ *  `blanks`: where it's all black or white (blankFinder), so none begins there. */
+export function suggestPieces(cuts: number[], duration: number, blanks: Piece[] = []): Piece[] {
+  const pieces = suggest(cuts, duration, blanks);
+  // Hardly anything but black or white: the pieces it would have had anyway.
+  return pieces.length || !blanks.length ? pieces : suggest(cuts, duration, []);
+}
+
+function suggest(cuts: number[], duration: number, blanks: Piece[]): Piece[] {
+  const clear = (t: number) => blanks.find((b) => t >= b.s - 1e-6 && t < b.e - 1e-6)?.e ?? t;
   if (!cuts.length) {
     const len = Math.min(SUGGEST_LEN, duration / 4);
-    if (len < PIECE_MIN) return [{ s: 0, e: Math.min(duration, PREVIEW_MAX) }];
-    return SUGGEST_AT.map((f) => {
-      const s = clamp(f * duration, 0, duration - len);
-      return { s, e: s + len };
-    });
+    if (len < PIECE_MIN) {
+      const s = clear(0) < duration - PIECE_MIN ? clear(0) : 0;
+      return [{ s, e: Math.min(duration, s + PREVIEW_MAX) }];
+    }
+    const [a, b] = SUGGEST_AT.map((f) => clear(clamp(f * duration, 0, duration - len)));
+    // Black from here to the end: no piece.
+    const fits = (s: number, l: number) => (duration - s < PIECE_MIN ? [] : [{ s, e: Math.min(duration, s + l) }]);
+    if (b - a > len || b === a + len) return [...fits(a, len), ...fits(b, len)];
+    // Black until so late that the first runs into the second, and there would
+    // be no cut between them: both in what's left, apart.
+    const left = duration - a;
+    const l = Math.min(SUGGEST_LEN, left / 2.5);
+    return [...fits(a, l), ...fits(clear(a + SUGGEST_AT[1] * left), l)];
   }
-  let pool = shots(cuts, duration).filter((sh) => sh.e - sh.s >= 1);
-  if (pool.length < SUGGEST_AT.length) pool = shots(cuts, duration);
+  // A shot that opens on black begins where it's no longer that.
+  const all = shots(cuts, duration)
+    .map((sh) => ({ s: clear(sh.s), e: sh.e }))
+    .filter((sh) => sh.e - sh.s >= PIECE_MIN);
+  let pool = all.filter((sh) => sh.e - sh.s >= 1);
+  if (pool.length < SUGGEST_AT.length) pool = all;
   const picks: Piece[] = [];
   for (const f of SUGGEST_AT) {
     const target = f * duration;
     const pick = pool.filter((sh) => !picks.includes(sh)).sort((a, b) => Math.abs(a.s - target) - Math.abs(b.s - target))[0];
     if (pick) picks.push(pick);
   }
+  for (const f of SUGGEST_AT) if (picks.length < SUGGEST_AT.length) picks.push(...several(cuts, duration, clear, f * duration, picks));
   picks.sort((a, b) => a.s - b.s);
   let room = PREVIEW_MAX;
   return picks
@@ -60,6 +86,18 @@ export function suggestPieces(cuts: number[], duration: number): Piece[] {
       return { s: sh.s, e: sh.s + len };
     })
     .filter((p) => p.e - p.s >= PIECE_MIN);
+}
+
+/** A piece of several shots near `target`, clear of the others: from the first
+ *  frame of one to the last of another. None where there's no room. */
+function several(cuts: number[], duration: number, clear: (t: number) => number, target: number, taken: Piece[]): Piece[] {
+  const starts = [0, ...cuts].map(clear).filter((s) => !taken.some((p) => s >= p.s - 1e-6 && s < p.e - 1e-6));
+  for (const s of starts.sort((a, b) => Math.abs(a - target) - Math.abs(b - target))) {
+    const room = Math.min(s + SUGGEST_LEN, ...taken.map((p) => (p.s > s ? p.s : Number.POSITIVE_INFINITY)), duration);
+    const e = cuts.filter((c) => c > s && c <= room + 1e-6).at(-1) ?? room;
+    if (e - s >= PIECE_MIN) return [{ s, e }];
+  }
+  return [];
 }
 
 /**
@@ -87,5 +125,39 @@ export function cutDetector(fps: number) {
     }
     prev = luma;
     return cut;
+  };
+}
+
+/** A frame there's nothing to see in, black, white or one flat tone: how far its
+ *  greys (0–255) spread around their mean. */
+const BLANK_SPREAD = 5;
+export function isBlank(luma: ArrayLike<number>): boolean {
+  let sum = 0;
+  let squares = 0;
+  for (let i = 0; i < luma.length; i++) {
+    sum += luma[i];
+    squares += luma[i] * luma[i];
+  }
+  const mean = sum / luma.length;
+  return squares / luma.length - mean * mean < BLANK_SPREAD * BLANK_SPREAD;
+}
+
+/** Collects the stretches with nothing to see from the same small frames: feed
+ *  it each frame and its time, in order; `done` gives them, once, at the end. */
+export function blankFinder() {
+  const found: Piece[] = [];
+  let open = false;
+  return {
+    frame(luma: ArrayLike<number>, t: number) {
+      const blank = isBlank(luma);
+      if (blank && !open) found.push({ s: t, e: t });
+      if (!blank && open) found[found.length - 1].e = t;
+      open = blank;
+    },
+    done(duration: number) {
+      if (open) found[found.length - 1].e = duration;
+      open = false;
+      return found;
+    },
   };
 }
