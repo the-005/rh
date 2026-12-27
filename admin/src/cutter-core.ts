@@ -5,7 +5,8 @@
  * It finds the video's cuts by comparing small frames, suggests two pieces
  * that start on cuts (both by the rules in admin/pieces.ts, shared with the
  * automatic previews), and lets them be moved and trimmed on a filmstrip
- * (handles snap to cuts; Alt places them freely), up to 10 seconds in all.
+ * (handles snap to cuts; Alt places them freely; the arrow keys move the
+ * picked piece), up to 10 seconds in all.
  * The loop plays with two video elements taking turns, so each join lands on
  * the next piece's first frame. Saving hands the pieces back; the preview
  * itself is made in the cloud from the compressed video (scripts/process-media.ts).
@@ -22,6 +23,7 @@ const NEW_PIECE = 2; // length of a piece added with "Add piece", s
 const SNAP_PX = 10; // a handle this close to a cut lands on it
 const HANDLE = 10; // handle width, px (matches .piece border)
 const MIN_VIEW = 2; // closest zoom: this many seconds across the strip
+const TIP_MS = 900; // how long a piece moved by keyboard says where it is
 
 export type CutterElements = {
   root: HTMLElement;
@@ -51,7 +53,10 @@ export type CutterOptions = {
   pieces?: Piece[];
   status: (text: string) => void;
   foundCuts: (cuts: number[], blanks: Piece[]) => void;
-  save: (pieces: Piece[]) => Promise<void>;
+  // Whether it was saved.
+  save: (pieces: Piece[]) => Promise<boolean>;
+  // Whether the pieces differ from the ones last saved, after every edit.
+  changed: (unsaved: boolean) => void;
 };
 
 const PLAY_PATH = "M4 2.5v13l11-6.5z";
@@ -90,6 +95,14 @@ export function mountCutter(o: CutterOptions) {
     disposers.push(() => target.removeEventListener(type, fn));
   };
   const setStatus = o.status;
+  // The pieces as it opened with them, or as last saved since: suggested ones nobody touched aren't changes.
+  let kept: Piece[] = [];
+  const copy = (pieces: Piece[]) => pieces.map((p) => ({ ...p }));
+  const tellChanged = () => {
+    if (!cur) return;
+    const same = (p: Piece, i: number) => Math.abs(p.s - kept[i].s) < 1e-6 && Math.abs(p.e - kept[i].e) < 1e-6;
+    o.changed(cur.pieces.length !== kept.length || !cur.pieces.every(same));
+  };
   const buttons = () => [el.playButton, el.addButton, el.saveButton];
 
   /* ---------- Opening ---------- */
@@ -147,7 +160,8 @@ export function mountCutter(o: CutterOptions) {
     if (!cur) return;
     cur.scanned = true;
     setStatus("");
-    cur.pieces = o.pieces?.length ? o.pieces.map((p) => ({ ...p })) : suggestPieces(cur.cuts, cur.duration, cur.blanks);
+    cur.pieces = o.pieces?.length ? copy(o.pieces) : suggestPieces(cur.cuts, cur.duration, cur.blanks);
+    kept = copy(cur.pieces);
     el.playButton.disabled = false;
     el.saveButton.disabled = false;
     render();
@@ -294,6 +308,9 @@ export function mountCutter(o: CutterOptions) {
   }
 
   function renderPieces() {
+    // Drawn afresh, the piece the keyboard is on would lose the focus.
+    const focused = [...el.pieces.children].indexOf(document.activeElement as Element);
+    const on = focused >= 0 ? (el.pieces.children[focused] as HTMLElement).dataset.i : undefined;
     el.pieces.replaceChildren();
     if (!cur) return;
     const video = cur;
@@ -311,6 +328,9 @@ export function mountCutter(o: CutterOptions) {
       const d = document.createElement("div");
       d.className = `piece${i === video.sel ? " sel" : ""}`;
       d.dataset.i = String(i);
+      d.tabIndex = 0;
+      d.setAttribute("role", "group");
+      d.setAttribute("aria-label", `Piece ${i + 1}, ${p.s.toFixed(2)} to ${p.e.toFixed(2)} seconds`);
       d.style.left = `${xOf(p.s) - HANDLE}px`;
       d.style.width = `${xOf(p.e) - xOf(p.s) + HANDLE * 2}px`;
       const left = document.createElement("span");
@@ -329,6 +349,7 @@ export function mountCutter(o: CutterOptions) {
       last = p.e;
     });
     gap(last, video.duration);
+    if (on !== undefined) el.pieces.querySelector<HTMLElement>(`[data-i="${on}"]`)?.focus({ preventScroll: true });
   }
 
   function renderTicks(hot: number | null = null) {
@@ -367,11 +388,27 @@ export function mountCutter(o: CutterOptions) {
       for (const b of buttons()) b.disabled = true;
       return;
     }
-    el.hint.textContent = strict() ? "Hold Alt to place freely · Scroll to zoom" : "Scroll to zoom";
+    renderHint();
     const k = loopCuts();
     el.readout.innerHTML = `<b>${total().toFixed(1)}</b> / ${PREVIEW_MAX} s · <span class="${k < 2 ? "low" : ""}">${k} ${k === 1 ? "cut" : "cuts"}</span>`;
     el.addButton.disabled = !newPiece();
     el.saveButton.disabled = !cur.pieces.length;
+  }
+
+  function renderHint() {
+    if (!cur) return;
+    el.hint.textContent =
+      cur.sel >= 0
+        ? `← → one frame${strict() ? " · Shift to the next cut" : ""}`
+        : `${strict() ? "Hold Alt to place freely · " : ""}Scroll to zoom`;
+  }
+
+  // Which piece is picked: the one the arrow keys move and Delete removes.
+  function pick(i: number) {
+    if (!cur) return;
+    cur.sel = i;
+    for (const d of el.pieces.querySelectorAll<HTMLElement>(".piece")) d.classList.toggle("sel", d.dataset.i === String(i));
+    renderHint();
   }
 
   function setPlayhead(t: number) {
@@ -450,8 +487,52 @@ export function mountCutter(o: CutterOptions) {
     edited();
   }
 
+  // The picked piece by keyboard: a frame at a time, or to the next cut it can
+  // begin on. It stays between its neighbours, as when it's dragged.
+  let tipTimer = 0;
+  function nudge(way: 1 | -1, toCut: boolean) {
+    const p = cur?.pieces[cur.sel];
+    if (!cur || !p) return;
+    const video = cur;
+    const frame = 1 / video.fps;
+    const len = p.e - p.s;
+    const from = video.sel > 0 ? video.pieces[video.sel - 1].e : 0;
+    const to = Math.max(from, (video.pieces[video.sel + 1]?.s ?? video.duration) - len);
+    const cuts = [0, ...video.cuts];
+    let s: number;
+    if (toCut) {
+      const ahead = cuts.filter((c) => (c - p.s) * way > frame / 2 && c >= from && c <= to);
+      s = ahead.length ? ahead.reduce((a, c) => ((c - a) * way < 0 ? c : a)) : p.s;
+    } else {
+      const next = p.s + way * frame;
+      s = clamp(cuts.find((c) => Math.abs(c - next) < frame / 2) ?? next, from, to);
+    }
+    pause();
+    p.s = s;
+    p.e = s + len;
+    // Zoomed in, the strip follows it.
+    const wide = span();
+    if (p.s < view.a || p.s > view.b || (p.e > view.b && len < wide)) {
+      const a = clamp(p.s - (wide - Math.min(len, wide)) / 2, 0, video.duration - wide);
+      view = { a, b: a + wide };
+      drawStrip();
+      thumbsSoon();
+    }
+    edited();
+    showFrame(s);
+    const cut = cuts.find((c) => Math.abs(c - s) < 1e-6) ?? null;
+    renderTicks(cut);
+    showTip(s, cut !== null);
+    window.clearTimeout(tipTimer);
+    tipTimer = window.setTimeout(() => {
+      hideTip();
+      renderTicks();
+    }, TIP_MS);
+  }
+
   function edited() {
     if (!cur) return;
+    tellChanged();
     renderPieces();
     renderReadout();
     if (playing) {
@@ -478,16 +559,16 @@ export function mountCutter(o: CutterOptions) {
       return;
     }
     e.preventDefault();
+    window.clearTimeout(tipTimer);
+    hideTip();
     const t = tAt(e.clientX);
     const edge = (target.closest(".h") as HTMLElement | null)?.dataset.edge as "s" | "e" | undefined;
     if (i >= 0) {
       const p = cur.pieces[i];
-      cur.sel = i;
+      pick(i);
       drag = edge ? { kind: edge, i } : { kind: "move", i, offset: t - p.s };
-      renderPieces();
     } else {
-      cur.sel = -1;
-      renderPieces();
+      pick(-1);
       drag = { kind: "scrub" };
       showFrame(t);
     }
@@ -504,6 +585,13 @@ export function mountCutter(o: CutterOptions) {
   };
   el.track.addEventListener("click", onKeyClick);
   disposers.push(() => el.track.removeEventListener("click", onKeyClick));
+  // Reached with Tab, a piece is picked.
+  const onFocus = (e: FocusEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.classList.contains("piece") && !drag) pick(Number(target.dataset.i));
+  };
+  el.track.addEventListener("focusin", onFocus);
+  disposers.push(() => el.track.removeEventListener("focusin", onFocus));
 
   on(window, "pointermove", (e) => {
     if (!drag || !cur) return;
@@ -671,8 +759,10 @@ export function mountCutter(o: CutterOptions) {
     if (!cur || !cur.pieces.length) return;
     pause();
     for (const b of buttons()) b.disabled = true;
+    const sent = copy(cur.pieces);
     try {
-      await o.save(cur.pieces.map((p) => ({ ...p })));
+      if (await o.save(sent)) kept = sent;
+      tellChanged();
     } finally {
       el.playButton.disabled = false;
       renderReadout();
@@ -689,7 +779,12 @@ export function mountCutter(o: CutterOptions) {
     if ((e.target as HTMLElement | null)?.closest?.("input")) return;
     // Space on a button presses that button: on Save Preview it played the loop instead.
     if (e.key === " " && (e.target as HTMLElement | null)?.closest?.("button, a")) return;
-    if (!cur) return;
+    // The question before leaving has the keyboard.
+    if (!cur || document.querySelector(".alert")) return;
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && cur.sel >= 0 && !drag && !(e.metaKey || e.ctrlKey || e.altKey)) {
+      e.preventDefault();
+      nudge(e.key === "ArrowRight" ? 1 : -1, e.shiftKey);
+    }
     if (e.key === " ") {
       e.preventDefault();
       if (playing) pause();
@@ -717,6 +812,7 @@ export function mountCutter(o: CutterOptions) {
     alive = false;
     pause();
     window.clearTimeout(thumbTimer);
+    window.clearTimeout(tipTimer);
     for (const dispose of disposers) dispose();
     cur?.input.dispose();
     el.videoA.removeAttribute("src");

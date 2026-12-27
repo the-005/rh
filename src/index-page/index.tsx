@@ -1,5 +1,15 @@
 import * as React from "react";
-import { ASPECTS, CANVAS_COPIES, type Credit, MID_COPIES, PREVIEWS, PROJECTS, type ProjectEntry, SMALL_PREVIEWS } from "~/src/projects";
+import {
+  ASPECTS,
+  CANVAS_COPIES,
+  type Credit,
+  FILM_CUTS,
+  MID_COPIES,
+  PREVIEWS,
+  PROJECTS,
+  type ProjectEntry,
+  SMALL_PREVIEWS,
+} from "~/src/projects";
 import { fetchAhead, getReady, stopFetching, timeArrival, whenHere } from "./pictures";
 import styles from "./style.module.css";
 
@@ -49,6 +59,25 @@ import styles from "./style.module.css";
 const COMMIT_MS = 90;
 /** Slideshow pace while a row is playing (the owner found 1.5s too fast). */
 const PLAY_MS = 3000;
+/**
+ * A film stays until its loop cuts to another shot, so the slideshow moves on
+ * at a cut and not in the middle of a shot (the owner, 26 Dec): the cut nearest
+ * PLAY_MS, the later of two as near, and none after this long. Nearly always
+ * that is where the loop's first piece ends, 4 s at most.
+ */
+const FILM_MAX_MS = 4000;
+/** How long before that cut a film fading out stops on its picture: about two frames. */
+const FILM_HOLD_MS = 60;
+/** How long the slideshow stays on a picture. */
+const stayOf = (url: string | undefined) => {
+  let stay: number | null = null;
+  for (const cut of (url && FILM_CUTS.get(url)) || []) {
+    const ms = cut * 1000;
+    if (ms > FILM_MAX_MS + FILM_HOLD_MS) break;
+    if (stay === null || Math.abs(ms - PLAY_MS) <= Math.abs(stay - PLAY_MS) + FILM_HOLD_MS) stay = ms;
+  }
+  return Math.round(stay ?? PLAY_MS);
+};
 /** How far the pointer can drift during a slideshow before it counts as moving and takes over. */
 const TWITCH_PX = 10;
 /**
@@ -292,7 +321,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   };
   const stopPlaying = () => {
     endPass();
-    if (playRef.current !== null) window.clearInterval(playRef.current);
+    if (playRef.current !== null) window.clearTimeout(playRef.current);
     playRef.current = null;
     originRef.current = null;
     hiddenAtRef.current = null;
@@ -308,7 +337,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       heldRef.current?.();
       if (passRef.current !== null) window.clearTimeout(passRef.current);
       if (moveRef.current !== null) cancelAnimationFrame(moveRef.current);
-      if (playRef.current !== null) window.clearInterval(playRef.current);
+      if (playRef.current !== null) window.clearTimeout(playRef.current);
     },
     []
   );
@@ -340,6 +369,9 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     if (index === null) return undefined;
     return projects[index].images[headRef.current + 1] ?? projects[index + 1]?.images[0];
   };
+
+  /** How long the slideshow stays on the picture showing (stayOf). */
+  const stayNow = () => stayOf(activeRef.current === null ? undefined : projects[activeRef.current].images[headRef.current]);
 
   /** Light a row, showing image `head` straight away. */
   const activate = (index: number, head: number) => {
@@ -513,7 +545,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     // Stopped while the names change: it stops on the project coming up.
     const turning = comingRef.current !== null;
     if (turning) turnCard();
-    const pos = turning ? CARD_OUT_MS / PLAY_MS : spotNow();
+    const pos = turning ? CARD_OUT_MS / stayNow() : spotNow();
     stopPlaying();
     setSpot({ pos, transition: "none" });
     setPaused({ at: handRef.current });
@@ -522,12 +554,12 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   /**
    * Run the slideshow from `at`, a point in the current image's stretch of the
    * row: the playhead carries on at the slideshow's speed (one image's stretch
-   * per PLAY_MS) to the end of that stretch, where the next image comes up, and
-   * then beats every PLAY_MS. Starting mid-image is starting mid-way through it.
+   * in that image's stay) to the end of that stretch, where the next image comes
+   * up, and so on. Starting mid-image is starting mid-way through it.
    */
   const runFrom = (at: number) => {
     const end = headRef.current + 1;
-    const left = Math.max(0, end - at) * PLAY_MS;
+    const left = Math.max(0, end - at) * stayNow();
     setPlaying(true);
     setSpot({ pos: end, transition: `${left}ms linear` });
     playRef.current = window.setTimeout(beat, left);
@@ -537,15 +569,15 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
   /**
    * One beat of the slideshow: on to the next picture, if it has arrived. On a
    * slow connection the beat is held, the playhead waiting at the end of its
-   * stretch, until it has: moving on regardless, a picture slower than PLAY_MS
+   * stretch, until it has: moving on regardless, a picture slower than its stay
    * never got its turn, and the names went by over one old picture.
    */
   const beat = () => {
     const next = nextUp();
-    if (playRef.current !== null) window.clearInterval(playRef.current);
+    if (playRef.current !== null) window.clearTimeout(playRef.current);
     const go = () => {
       heldRef.current = null;
-      playRef.current = window.setInterval(beat, PLAY_MS);
+      playRef.current = window.setTimeout(beat, stayOf(next));
       advance();
     };
     if (!next) {
@@ -653,7 +685,7 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
    * showing (as the cursor is when hovering).
    */
   const glideThrough = (i: number) => {
-    setSpot({ pos: i + 1, transition: `${PLAY_MS}ms linear` });
+    setSpot({ pos: i + 1, transition: `${stayNow()}ms linear` });
   };
 
   /** One beat of the slideshow: the next image, the next project down the list, or the end. */
@@ -692,12 +724,12 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
     centre(rowsRef.current[next], true);
     setPassing("in");
     passRef.current = window.setTimeout(endPass, CARD_IN_MS);
-    setSpot({ pos: CARD_OUT_MS / PLAY_MS, transition: "none" });
+    setSpot({ pos: CARD_OUT_MS / stayNow(), transition: "none" });
     const id = playRef.current;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         if (playRef.current === id && activeRef.current === next && headRef.current === 0) {
-          setSpot({ pos: 1, transition: `${PLAY_MS - CARD_OUT_MS}ms linear` });
+          setSpot({ pos: 1, transition: `${stayNow() - CARD_OUT_MS}ms linear` });
         }
       })
     );
@@ -800,11 +832,11 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
           if (playRef.current === null || hiddenAtRef.current !== null) return;
           const turning = comingRef.current !== null;
           if (turning) turnCard();
-          const at = turning ? CARD_OUT_MS / PLAY_MS : spotNow();
+          const at = turning ? CARD_OUT_MS / stayNow() : spotNow();
           hiddenAtRef.current = at;
           heldRef.current?.();
           heldRef.current = null;
-          window.clearInterval(playRef.current);
+          window.clearTimeout(playRef.current);
           setSpot({ pos: at, transition: "none" });
         } else if (hiddenAtRef.current !== null) {
           const at = hiddenAtRef.current;
@@ -952,7 +984,10 @@ function DesktopIndex({ leaving = false }: { leaving?: boolean }) {
       <div ref={innerRef} className={styles.inner}>
         {/* Idle only counts while a row is active: with none, there's no picture to
             clear. A slideshow playing counts at once, without the wait. */}
-        <ul ref={listRef} className={`${styles.list} ${(idle || playing) && active !== null ? styles.idle : ""} ${passing === "out" ? styles.cardOut : passing === "in" ? styles.cardIn : ""}`}>
+        <ul
+          ref={listRef}
+          className={`${styles.list} ${(idle || playing) && active !== null ? styles.idle : ""} ${passing === "out" ? styles.cardOut : passing === "in" ? styles.cardIn : ""}`}
+        >
           {projects.map((project, index) => (
             <li key={`${project.id}-${index}`} style={{ "--i": index } as React.CSSProperties}>
               <button
@@ -1431,11 +1466,14 @@ function LoopLayer({
   ref,
   src,
   leaving,
+  stay,
   ...props
 }: React.VideoHTMLAttributes<HTMLVideoElement> & {
   ref: (el: HTMLElement | null) => void;
   src: string;
   leaving: boolean;
+  /** How long the slideshow gives it: up to the cut it moves on at (stayOf). */
+  stay: number;
 }) {
   const own = React.useRef<HTMLVideoElement>(null);
   // Gone again before that: it fades out as its still.
@@ -1448,6 +1486,16 @@ function LoopLayer({
     }, LOOP_AFTER_MS);
     return () => window.clearTimeout(timer);
   }, [src, leaving]);
+  // Fading out, it holds the last picture of its shot: the loop started a
+  // moment after it came up, so its cut fell inside the fade.
+  React.useEffect(() => {
+    const video = own.current;
+    if (!video || !leaving) return;
+    const left = stay - FILM_HOLD_MS - video.currentTime * 1000;
+    if (left < 0) return;
+    const timer = window.setTimeout(() => video.pause(), left);
+    return () => window.clearTimeout(timer);
+  }, [leaving, stay]);
   React.useEffect(() => {
     const video = own.current;
     return () => {
@@ -1589,7 +1637,14 @@ function Crossfade({ src, playing }: { src: string | null; playing: boolean }) {
     // standing in until the preview's first frame arrives.
     const preview = PREVIEWS.get(layer.src);
     return preview ? (
-      <LoopLayer key={layer.id} {...props} src={`/${preview}`} poster={fileFor(layer.src)} leaving={layer.left !== null} />
+      <LoopLayer
+        key={layer.id}
+        {...props}
+        src={`/${preview}`}
+        poster={fileFor(layer.src)}
+        leaving={layer.left !== null}
+        stay={stayOf(layer.src)}
+      />
     ) : (
       <img key={layer.id} {...props} src={fileFor(layer.src)} alt="" decoding="async" />
     );

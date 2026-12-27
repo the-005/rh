@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { api, type CutterRow, mediaUrl } from "./api.ts";
 import type { PreviewPlan } from "../shared.ts";
 import { mountCutter } from "./cutter-core.ts";
-import { Group, Icon, Page } from "./ui.tsx";
+import { Alert, Group, Icon, Page } from "./ui.tsx";
 
 const stateOf = (row: CutterRow) =>
   row.preview === "done"
@@ -75,6 +75,17 @@ export function CutterView({ project, item }: { project: string; item: string })
   const [status, setStatus] = React.useState("Opening…");
   const [error, setError] = React.useState("");
   const [saved, setSaved] = React.useState(false);
+  // The pieces were changed since they were last saved: leaving asks first, as
+  // the project page does (editor.tsx).
+  const [unsaved, setUnsaved] = React.useState(false);
+  const [leavingTo, setLeavingTo] = React.useState<string | null>(null);
+  const leave = (to: string) => (unsaved ? setLeavingTo(to) : navigate(to));
+  React.useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
   const refs = {
     root: React.useRef<HTMLDivElement>(null),
     stage: React.useRef<HTMLDivElement>(null),
@@ -129,6 +140,7 @@ export function CutterView({ project, item }: { project: string; item: string })
       blanks: plan.blanks,
       pieces: plan.pieces,
       status: setStatus,
+      changed: setUnsaved,
       foundCuts: (cuts, blanks) => {
         api.savePlan(project, item, { cuts, blanks }).catch(() => {});
       },
@@ -138,8 +150,10 @@ export function CutterView({ project, item }: { project: string; item: string })
           await api.savePlan(project, item, { pieces });
           setSaved(true);
           setStatus("Saved. Ready in a few minutes.");
+          return true;
         } catch (e) {
           setStatus(`Couldn't save: ${e instanceof Error ? e.message : String(e)}`);
+          return false;
         }
       },
     });
@@ -151,13 +165,13 @@ export function CutterView({ project, item }: { project: string; item: string })
     <Page
       wide
       title={row ? row.file : error || "Loading…"}
-      back={{ label: row?.projectName ?? "Back", onClick: () => navigate(`/p/${encodeURIComponent(project)}`) }}
+      back={{ label: row?.projectName ?? "Back", onClick: () => leave(`/p/${encodeURIComponent(project)}`) }}
       trailing={
         saved && next ? (
           <button
             type="button"
             className="glass prominent"
-            onClick={() => navigate(`/cutter/${encodeURIComponent(next.project)}/${encodeURIComponent(next.item)}`)}
+            onClick={() => leave(`/cutter/${encodeURIComponent(next.project)}/${encodeURIComponent(next.item)}`)}
           >
             Next Video
             <Icon name="chevron_right" />
@@ -203,6 +217,15 @@ export function CutterView({ project, item }: { project: string; item: string })
           </div>
         </div>
       </div>
+      {leavingTo && (
+        <Alert
+          title="Discard Changes?"
+          message="Your changes to this preview haven’t been saved."
+          confirm="Discard"
+          onCancel={() => setLeavingTo(null)}
+          onConfirm={() => navigate(leavingTo)}
+        />
+      )}
     </Page>
   );
 }

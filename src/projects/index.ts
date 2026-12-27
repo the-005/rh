@@ -148,3 +148,13 @@ export const PREVIEWS: ReadonlyMap<string, string> = new Map(
 export const SMALL_PREVIEWS: ReadonlyMap<string, string> = new Map(
   ALL_MEDIA.filter((item) => item.previewSmall).map((item) => [item.url, item.previewSmall as string])
 );
+
+/** Where each video's looping preview cuts from one of its pieces to the next,
+ *  in seconds from its start; the last is where it starts again. */
+export const FILM_CUTS: ReadonlyMap<string, readonly number[]> = new Map(
+  ALL_MEDIA.filter((item) => item.preview && item.pieces).map((item) => {
+    const cuts: number[] = [];
+    for (const { s, e } of item.pieces ?? []) cuts.push((cuts.at(-1) ?? 0) + e - s);
+    return [item.url, cuts];
+  })
+);
