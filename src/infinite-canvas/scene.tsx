@@ -33,7 +33,6 @@ import { useIsTouchDevice } from "~/src/use-is-touch-device";
 import { clamp, lerp } from "~/src/utils";
 import {
   DEEPEST,
-  FADE_IN_LATE_MS,
   FADE_IN_NEAR_MS,
   FADE_MS,
   INITIAL_CAMERA_Z,
@@ -68,10 +67,9 @@ import {
   VELOCITY_DECAY,
   VELOCITY_LERP,
 } from "./constants";
-import { Composer, type Eye, FOCUS, fogOf, type Run, rulesFor, throughFog } from "./composer";
+import { Composer, type Eye, type Run, rulesFor, SIGHT } from "./composer";
 import { mostSeen, sizeUnderPointer } from "./hover";
 import styles from "./style.module.css";
-import { COME } from "./look";
 import {
   decidePreviews,
   giveBackPreview,
@@ -128,8 +126,6 @@ const flightEase = (p: number) => (p >= 1 ? 1 : 1 - 2 ** (-10 * p));
 /** How strongly each mounted plane shows, for the first flight's rehearsal: it takes one nobody can see. */
 type PlaneRegistry = Map<string, number>;
 
-/** An image another one slides over is gone over about this long. */
-const MAKES_WAY_MS = 100;
 /** On a screen this many pixels tall the 1000px copy (a phone's 600px) is too small for an image standing large. */
 const LARGE_FROM_PX = 1500;
 /** Going sideways and through depth slower than this, in units a millisecond, it's a pan. */
@@ -289,9 +285,7 @@ function MediaPlane({
     y: placed.y,
     /** The media item whose texture has finished loading. */
     readyFor: null as MediaItem | null,
-    /** Since its picture came, if it had to wait for it, in milliseconds; past FADE_IN_LATE_MS it no longer matters. */
-    since: Number.POSITIVE_INFINITY,
-    /** With a way to come in (come.ts): what the camera's side leaves of it, how far it has come to the cursor (hover) and
+    /** How it opens (come.ts): what the camera's side leaves of it, how far it has come to the cursor (hover) and
      *  back from a project (lit), and its size by its own (the composer's). */
     near: 0,
     held: 0,
@@ -430,10 +424,8 @@ function MediaPlane({
           if (home && loopUrl) {
             readyPreview(loopUrl, loopTime(home.item, home.at));
           }
-          if (COME) {
-            placed.come = 1;
-            state.grown = 1;
-          }
+          placed.come = 1;
+          state.grown = 1;
         }
         const slot = slotNow();
         // Turned back before it landed (Escape mid-flight): from as strong as it is.
@@ -535,15 +527,7 @@ function MediaPlane({
       return;
     }
 
-    // They fade in the fog, and come into focus as the gallery rests.
-    const farFade = Math.sqrt(lerp(throughFog(depth, cam.pace), depth < FOCUS ? 1 : 0, cam.rest));
     const nearFade = passing(depth, placed.gone, placed.whole, cam.rest, cam.pace);
-    // One that had to wait for its picture comes up slowly.
-    const late = Math.min(1, state.since / FADE_IN_LATE_MS);
-    if (late < 1) state.since += cam.frameMs;
-    const byDepth = nearFade * farFade * farFade * late * late * (3 - 2 * late);
-    // They step back where another slides over them, and stay out for a pass they missed (composer.ts).
-    const naturalTarget = placed.on && !placed.out ? byDepth * placed.clear * composer.rising(placed) : 0;
 
     // While the project-page overlay owns this image, the plane vanishes instantly
     // (the overlay <img> is painted exactly over it) and fades back in on release.
@@ -552,15 +536,9 @@ function MediaPlane({
     if (hidden) state.opacity = 0;
 
     const hovered = hoveredImage !== null && hoveredImage === mesh && placed.here;
-    const target =
-      hidden || isDimmedPlane(regKey)
-        ? 0
-        : hovered
-          ? naturalTarget + (1 - naturalTarget) * HOVER_GAIN * nearFade
-          : naturalTarget;
     if (isPlaneOpening(regKey)) {
       // As it is, until it flies.
-    } else if (COME) {
+    } else {
       // How it comes into sight follows its depth (come.ts, composer.ts). The rest as below: past the camera with its
       // depth, to full strength under the cursor, out of sight while a project is open.
       const ease = (over: number) => 1 - Math.exp(-cam.frameMs / over);
@@ -580,21 +558,7 @@ function MediaPlane({
         state.grown = size;
       }
       state.opacity = state.shows * state.lit;
-    } else {
-      const fromCamera = target > state.opacity && depth < 1.6 * placed.whole && !hovered;
-      const share = 1 - Math.exp(-cam.frameMs / (fromCamera ? FADE_IN_NEAR_MS : FADE_MS));
-      state.opacity = target < INVIS_THRESHOLD && state.opacity < INVIS_THRESHOLD ? 0 : lerp(state.opacity, target, share);
-      // Making way for one that slides over it, it goes at once.
-      if (placed.clear < state.opacity) state.opacity = Math.max(placed.clear, state.opacity * Math.exp(-cam.frameMs / MAKES_WAY_MS));
-      // Passing the camera it goes with its depth, not after it: late, it was
-      // still there, and huge. The one under the cursor too (the owner, 24 Dec):
-      // kept at full strength, it swelled over most of the window.
-      state.opacity = Math.min(state.opacity, cam.rest > 0.5 ? 1 : nearFade);
     }
-
-    // They come into sight one after another.
-    if (!COME && !hidden && !isDimmedPlane(regKey))
-      state.opacity = composer.show(placed, state.opacity, naturalTarget);
 
     material.opacity = state.opacity;
     const isVisible = state.opacity > INVIS_THRESHOLD;
@@ -653,14 +617,11 @@ function MediaPlane({
       material.map = null;
     }
 
-    let atOnce = true;
     const tex = getTexture(media, () => {
       state.ready = true;
       state.readyFor = media;
-      state.since = atOnce ? Number.POSITIVE_INFINITY : 0;
       setIsReady(true);
     });
-    atOnce = false;
     setTexture(tex);
   }, [media]);
 
@@ -1082,7 +1043,6 @@ function SceneController({
         Math.floor(Math.random() * 4294967296),
         (picture) => isLoaded(media[picture]),
         (picture) => isLoaded(media[picture]),
-        COME,
         (picture) => isLost(media[picture])
       )
   );
@@ -1514,7 +1474,7 @@ function SceneController({
     const eye: Eye = { x: s.basePos.x, y: s.basePos.y, halfX: (halfY * frame.size.width) / frame.size.height, halfY };
     composer.setRules(rulesFor(halfY > eye.halfX));
     // The splash's image takes its place in the middle, and nothing is composed in its way (come.ts).
-    if (COME && splashRef.current !== "landed") {
+    if (splashRef.current !== "landed") {
       const aspect = splashAspect ?? 16 / 9;
       if (splashRef.current === "waits" || splashSrc)
         composer.splashes(splashDepth(aspect, eye.halfX / halfY, halfY), SPLASH_HEIGHT, SPLASH_HEIGHT * aspect);
@@ -1699,9 +1659,9 @@ export function InfiniteCanvasScene({
   cameraFov = 60,
   cameraNear = 1,
   // Past the fog, or images would pop in where the camera stops seeing.
-  cameraFar = fogOf(COME).far + 40,
-  fogNear = fogOf(COME).near,
-  fogFar = fogOf(COME).far,
+  cameraFar = SIGHT.far + 40,
+  fogNear = SIGHT.near,
+  fogFar = SIGHT.far,
   backgroundColor = "#ffffff",
   fogColor = "#ffffff",
   splashSrc,

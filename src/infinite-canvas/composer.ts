@@ -21,7 +21,7 @@
  * No three.js and no page in here, so it runs on its own for testing.
  */
 
-import { type Way as Coming, WAYS } from "./come";
+import { type Way as Coming, OPENS } from "./come";
 import { FAMILIES, SCENES_TALL, SCENES_WIDE, type Spot } from "./scenes";
 
 export type Shape = { aspect: number; project?: string };
@@ -76,15 +76,15 @@ export type Run = {
   home?: number;
   /** It came up in an empty middle where one left behind on the way will want to be: it makes way for that. */
   fills?: boolean;
-  /** Only with a way to come in (come.ts): how far it has come, 0 to 1; what it leaves another that slides over it; what it
+  /** How it opens (come.ts): how far it has come, 0 to 1; what it leaves another that slides over it; what it
    *  does once the gallery rests (all there, or gone); it goes away, the way the gallery scrolls; it did as it came, so it came from the camera; how much of it is on screen. */
   come?: number;
   room?: number;
   settles?: 0 | 1;
   recedes?: boolean;
   nearby?: boolean;
-  /** A drag brought it in, over the edge. */
-  slides?: boolean;
+  /** It's open far enough to be clearly seen. */
+  opened?: boolean;
   /** It drifts off one it rested over: how far in all, for how long already, and how much of it is done. */
   drift?: { x: number; y: number; ms: number; done: number };
   shown?: number;
@@ -101,66 +101,22 @@ type Way = { scroll: 1 | -1 } | { x: number; y: number };
 /** An image as it stands on screen: middle and half its size, with the screen's edges at -1 and 1. */
 type Box = { x: number; y: number; w: number; h: number };
 
-/**
- * The fog images come out of and go into: from FOG_NEAR they fade, at FOG_FAR
- * they're gone (scene.tsx draws it). Deep (25 Dec; the owner: the smallest image,
- * as it fades in, could be smaller; too many still arrive at once; some quiet
- * moments are thin): an image that comes out of the fog farther away is smaller
- * there, and stays longer, so as many are in view with fewer arriving. 325 to 405,
- * the first look, brought 131 a minute; this some 100. seeTo puts it there.
- */
-const FOG = { near: 560, far: 680 };
-export let FOG_NEAR = FOG.near;
-export let FOG_FAR = FOG.far;
-/**
- * As the gallery comes to rest the view comes into focus: what's nearer than
- * this is all there, what's deeper is gone (scene.tsx). Nothing hangs half seen.
- */
-export let FOCUS = (FOG_NEAR + FOG_FAR) / 2;
-/**
- * How strongly an image this deep shows, at this speed through depth (units a
- * millisecond). The slower the gallery goes, the thinner the fog, down to none
- * at rest: at one depth whatever the speed, a slow scroll left every image half
- * seen for half a second and more, and now and then a whole view of them.
- */
-export function throughFog(depth: number, pace = 1) {
-  const half = Math.min((FOG_FAR - FOG_NEAR) / 2, 6 + 130 * pace);
-  const f = clamp((depth - FOCUS + half) / (2 * half), 0, 1);
-  return 1 - f * f * (3 - 2 * f);
-}
-/** Deeper than this nothing shows at all (these four are set by seeTo, or seeWay). */
-let SEES = 0;
-/** From this deep on an image is as good as gone while the gallery moves (a tenth of its strength)… */
-let LOST = 0;
-/** …at this depth it has clearly arrived (a quarter)… */
-let ARRIVED = 0;
-/** …and up to here it's solid. */
-let SOLID = 0;
-
+/** Where images open, by how deep they are (come.ts): all there from here… */
+export const FOG_NEAR = OPENS.full;
+/** …first seen here. */
+export const FOG_FAR = OPENS.far;
+/** What's nearer than this counts as in view. */
+export const FOCUS = OPENS.focus;
+/** Deeper than this nothing shows at all. */
+const SEES = OPENS.gone;
+/** From this deep on an image is as good as gone while the gallery moves… */
+const LOST = OPENS.lost;
+/** …at this depth it has clearly arrived… */
+const ARRIVED = OPENS.arrived;
+/** …and here it's as good as all there. */
+const SOLID = OPENS.solid;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const eased = (t: number) => clamp(t, 0, 1) ** 2 * (3 - 2 * clamp(t, 0, 1));
-
-/** Puts the fog here. */
-function seeTo({ near, far }: { near: number; far: number }) {
-  FOG_NEAR = near;
-  FOG_FAR = far;
-  FOCUS = (near + far) / 2;
-  LOST = near + 0.8 * (far - near);
-  ARRIVED = near + 0.675 * (far - near);
-  SOLID = near + 0.25 * (far - near);
-  SEES = LOST + 20;
-}
-
-/** The same for a way to come in (come.ts), which spreads it out. */
-function seeWay(way: Coming) {
-  FOG_NEAR = way.full;
-  FOG_FAR = way.far;
-  FOCUS = way.focus;
-  LOST = way.lost;
-  ARRIVED = way.arrived;
-  SOLID = way.solid;
-  SEES = way.gone;
-}
 
 /** The numbers a composition goes by. Sizes are shares of the screen's height at 300 deep, so they hold on any screen. */
 export type Rules = {
@@ -256,8 +212,8 @@ const PHONE: Rules = {
   tall: true,
 };
 
-/** Where the fog lies (seeTo), or a way to come in puts it. */
-export const fogOf = (come: keyof typeof WAYS | null = null) => (come ? { near: WAYS[come].full, far: WAYS[come].gone } : FOG);
+/** Where the fog lies for the camera (scene.tsx): images open in it (come.ts). */
+export const SIGHT = { near: OPENS.full, far: OPENS.gone };
 
 /** The rules for a screen that's taller than it's wide or not. */
 export const rulesFor = (tall: boolean): Rules => (tall ? PHONE : LAPTOP);
@@ -283,8 +239,6 @@ const RISES_MS = 260;
 const ASKS = 0.2;
 /** …and with its turn it's at once this strong: a quarter counts as clearly seen. */
 const SEEN = 0.26;
-/** One that has its turn fades in over this long, wherever it comes from. */
-const COMES_MS = 260;
 /** One that made way for another comes back once it has been clear of it for so long: at once, it blinked. */
 const BACK_AFTER_MS = 400;
 /** To each side it composes this far. */
@@ -359,9 +313,15 @@ const FEW = 120;
 /** Depths tried between where an image would best land and where it was (landing). */
 const LANDINGS = 12;
 const MOST_RUNS = 4000;
-/** One that's asked to make way fades over this long, and is back over that long (scene.tsx: MAKES_WAY_MS, FADE_MS). */
+/** One that's asked to make way fades over this long, and is back over that long (scene.tsx: FADE_MS). */
 const STEPS_BACK_MS = 100;
 const STEPS_UP_MS = 79;
+/** An image that opens is clearly seen from this far on its way, at two fifths of its size. */
+const HALF_OPEN = 0.43;
+/** Smaller than this share of the screen's height it's a dot. */
+const A_DOT = 0.025;
+/** One that lets two others go first opens at this much of its pace. */
+const SLOWER = 0.2;
 /** Less of it than this on screen as it slides in over the edge: it's there at once. */
 const SLIVER = 0.4;
 /** The splash's image (scene.tsx, SplashPlane) is as good as gone from this deep, and no photo lies in its way until then. */
@@ -461,8 +421,8 @@ export class Composer {
   /** It moves sideways, scrolled or not; and where it was a frame ago. */
   private glides = false;
   private was: { x: number; y: number } | null = null;
-  /** How images come into sight, if not as they do without `?come=` (come.ts); and how far the gallery moved through depth this frame. */
-  private way: Coming | null;
+  /** How images come into sight (come.ts); and how far the gallery moved through depth this frame. */
+  private readonly way: Coming = OPENS;
   private stride = 0;
   /** The splash's image, which shrinks away through the middle as the gallery is first scrolled. */
   private splash: Run | null = null;
@@ -470,6 +430,8 @@ export class Composer {
   /** When it last looked for two that rest one over the other (parts). */
   private partedAt = 0;
   private partsAt = 0;
+  /** When the last two were half open, the latest first (Way.queue). */
+  private opened = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
   /** It has been dragged: until then nothing here changes how it scrolls. */
   private landed = false;
   /** Since when nothing has held the middle, not counting pans. */
@@ -516,12 +478,8 @@ export class Composer {
     seed: number,
     loaded: (picture: number) => boolean = () => true,
     hasCome: (picture: number) => boolean = () => true,
-    come: keyof typeof WAYS | null = null,
     isLost: (picture: number) => boolean = () => false
   ) {
-    seeTo(FOG);
-    this.way = come ? WAYS[come] : null;
-    if (this.way) seeWay(this.way);
     this.shapes = shapes;
     this.few = shapes.length < FEW;
     this.leastApart = Math.min(LEAST_APART, Math.floor(shapes.length / 2) - 1);
@@ -547,7 +505,6 @@ export class Composer {
 
   private wider(rules: Rules): Rules {
     this.asked = rules;
-    if (!this.way) return rules;
     this.turns = { ...this.turns, ms: this.way.turn[rules.tall ? 1 : 0], within: this.way.within[rules.tall ? 1 : 0] };
     return { ...rules, most: rules.most + this.way.more, covers: this.way.covers?.[rules.tall ? 1 : 0] ?? rules.covers };
   }
@@ -560,7 +517,7 @@ export class Composer {
       if (!this.opening) this.done = { down: this.scroll, up: -this.scroll };
       return;
     }
-    if (!this.way || (this.runs.length && !this.splash)) return;
+    if (this.runs.length && !this.splash) return;
     this.splashAt = depth;
     const deep = this.opening ? depth - OPENS_FROM : depth;
     const its = { id: 0, key: "splash", x: 0, y: 0, depth: deep, height, width, picture: -1, gone: 0, whole: 1, seen: true };
@@ -632,12 +589,10 @@ export class Composer {
       const box = this.box(run, run.depth, eye.x, eye.y, eye);
       run.inside = Math.abs(box.x) + box.w < 0.94 && Math.abs(box.y) + box.h < 0.94;
       run.middle = inMiddle(box);
-      if (this.way) {
-        run.recedes = this.away(run, eye) === this.heading > 0;
-        const across = Math.min(1, box.x + box.w) - Math.max(-1, box.x - box.w);
-        const along = Math.min(1, box.y + box.h) - Math.max(-1, box.y - box.h);
-        run.shown = (across * along) / (4 * box.w * box.h);
-      }
+      run.recedes = this.away(run, eye) === this.heading > 0;
+      const across = Math.min(1, box.x + box.w) - Math.max(-1, box.x - box.w);
+      const along = Math.min(1, box.y + box.h) - Math.max(-1, box.y - box.h);
+      run.shown = (across * along) / (4 * box.w * box.h);
       run.side = (eye.halfY > eye.halfX ? -box.y : box.x) < 0 ? -1 : 1;
       run.small = box.h < FILLS * this.rules.carries;
       // Back in the fog it can come out of it again.
@@ -660,7 +615,9 @@ export class Composer {
         const { behind } = this.rules;
         const apart = behind * (run.here && other.here ? 0.82 : 0.94);
         // (With `parts`, not in the distance: one on its way out goes as it's covered, and one on its way in waits for room.)
-        const passes = !this.way?.parts || run.depth < FOCUS || (run.here && !run.recedes);
+        // Where nothing fades, one that's there stays there: covered for a moment, it was gone and back in a fifth of a second.
+        if (this.way.parts && run.here && run.depth > FOCUS) continue;
+        const passes = !this.way.parts || run.depth < FOCUS || (run.here && !run.recedes);
         if (passes && behind && Math.max(run.depth, other.depth) > apart * Math.min(run.depth, other.depth)) continue;
         const across = ((Math.abs(box.x - o.x) - box.w - o.w) * eye.halfX) / eye.halfY / 2;
         const along = (Math.abs(box.y - o.y) - box.h - o.h) / 2;
@@ -670,7 +627,7 @@ export class Composer {
       if (clear < 0.5 && (run.here || run.gaveWay !== undefined)) run.gaveWay = now;
       if (clear < 0.1 && run.here && run.depth < (panning ? FOCUS : SOLID)) run.out = true;
     }
-    if (this.way?.parts) this.parts(eye, now, resting && !panning, held);
+    if (this.way.parts) this.parts(eye, now, resting && !panning, held);
     // One whose picture is still on its way counts: as a visit starts, others came up beside it until the view was full.
     const there = shown.filter(({ run }) => (run.here || !this.hasCome(run.picture)) && run.clear > 0.5 && run.depth < FOCUS);
     const filled = there.some(({ run }) => run.middle) || this.splashHolds();
@@ -682,42 +639,6 @@ export class Composer {
     if (!empty || empty !== this.empty) this.emptySince = empty ? now : null;
     this.empty = empty;
     this.scant = one + other < SCANT;
-  }
-
-  /**
-   * How strongly an image may show this frame. They arrive one after another:
-   * images left at two places can come back at one moment, a rest puts several
-   * out of sight in the fog that the next scroll brings back, pictures finish
-   * loading together. Asked as its strength on screen reaches what can be clearly
-   * seen, so its turn and its coming into sight are one moment (asked by its
-   * place, or its strength to be, some were seen 200ms later, together with
-   * others). Nor is one let into a view that's full.
-   */
-  show(run: Run, strength: number, wish: number) {
-    const now = this.time;
-    if (!run.on || run.out) {
-      if (run.here) this.here--;
-      run.here = false;
-      // Past the fog's end it's still fading (scene.tsx eases it): cut off there, every image that left blinked out.
-      return run.on || run.depth > FOCUS ? strength : 0;
-    }
-    if (run.here) {
-      // Gone. (Not while a project is open: dark, but still here as it closes.)
-      if (strength < 0.04 && wish < 0.2) {
-        run.faded = now;
-        run.here = false;
-        this.here--;
-      }
-      return Math.min(strength, eased((now - (run.came ?? 0)) / COMES_MS));
-    }
-    // One put to the side for a pan was only looked at for that: scrolled instead, it doesn't come in (compose drops it).
-    if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return 0;
-    const starting = now - (this.began ?? now) < 300;
-    const full = this.here >= this.rules.most;
-    // Out of the fog it asks as it gets there; over the edge, where it would be all there at once, right away.
-    const inFog = !this.panning && run.depth > SOLID;
-    const back = run.gaveWay !== undefined && now - run.gaveWay < BACK_AFTER_MS;
-    return this.unseen(run, strength, wish, { starting, full, inFog, back });
   }
 
   /**
@@ -754,13 +675,13 @@ export class Composer {
   }
 
   /**
-   * With a way to come in (come.ts): how strongly an image shows, and how large it is by its own size. How far it has
+   * As an image opens (come.ts): how strongly an image shows, and how large it is by its own size. How far it has
    * come follows the depth it travels, not the clock, so nothing blinks as the scroll slows or turns: it comes from the
    * far end in step with its depth, one let in late or from the camera from nothing over `over`, and one that goes away
    * is gone by the far end. `near` is what the camera's side leaves of it, `rest` 1 as nothing moves through depth.
    */
   coming(run: Run, near: number, rest: number, ms: number, halfY: number): { strength: number; size: number } {
-    const way = this.way as Coming;
+    const way = this.way;
     const at = clamp((way.far - run.depth) / (way.far - way.full), 0, 1);
     const still = rest > 0.5;
     const covered = way.parts && run.depth > FOCUS && run.clear < 0.5;
@@ -784,12 +705,8 @@ export class Composer {
       const deep = still ? run.depth >= FOCUS : at <= 0 || (run.recedes && run.depth > way.full && (run.shown ?? 1) > SLIVER);
       if (deep || near < ASKS) return { strength: 0, size: 1 };
       if (this.aside(run) && Math.abs(this.scroll - this.restedAt) > 0.01) return { strength: 0, size: 1 };
-      // Large and near, never seen before: not until it's farther off.
-      const waits = way.first > 0 && !run.seen && !!run.recedes && !!run.inside;
-      if (waits && run.height / (2 * run.depth * halfY) > way.first) return { strength: 0, size: 1 };
       const back = run.gaveWay !== undefined && this.time - run.gaveWay < BACK_AFTER_MS;
-      const known = run.seen;
-      const inFog = waits || (!this.panning && run.depth > SOLID);
+      const inFog = !this.panning && run.depth > SOLID;
       this.unseen(run, 1, 1, {
         starting: this.time - (this.began ?? this.time) < 300,
         full: this.here >= this.rules.most,
@@ -800,16 +717,13 @@ export class Composer {
       // Sliding in over the screen's edge it's there at once.
       if ((run.recedes || this.panning || this.glides) && (run.shown ?? 1) < SLIVER) run.come = still ? 1 : at;
       if (still) run.settles = 1;
-      run.slides = way.slides > 0 && (this.panning || this.glides) && (run.shown ?? 1) < 0.9;
       run.nearby = !!run.recedes;
-      // Back from behind the camera, where it was a moment ago.
-      if (way.returns && run.nearby && known && run.depth < 1.3 * run.whole) run.come = 1;
     } else {
       let come = run.come ?? 0;
       if (still) {
         // Nothing stands there pale: it's all there after a while, or gone if it was on its way out, and stays so.
         run.settles ??= run.depth > FOCUS && come < (run.recedes ? 0.4 : 0.15) ? 0 : 1;
-        come = clamp(come + (run.settles ? ms : -ms) / (run.slides ? way.slides : way.rests), 0, 1);
+        come = clamp(come + (run.settles ? ms : -ms) / way.rests, 0, 1);
       } else {
         run.settles = undefined;
         if (run.recedes && run.depth > way.leaves)
@@ -818,11 +732,19 @@ export class Composer {
           // One from the camera goes on to be all there, however deep it is by then.
           const to = run.nearby ? 1 : at;
           const over = run.nearby ? way.nearby : run.depth < way.full ? way.overNear : way.over;
-          const steady = !way.steady ? 0 : run.slides ? way.slides : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
+          const steady = !way.steady ? 0 : run.depth < way.full ? way.rests : run.recedes ? 0 : way.steady;
           const step = Math.max(this.stride / over, steady ? ms / steady : 0);
           if (come < to) come = Math.min(to, come + step);
         }
       }
+      // A large one takes its time, however fast the scroll: near the camera it was there in a tenth of a second.
+      const from = run.come ?? 0;
+      if (way.large && come > from && run.height / (2 * run.depth * halfY) > way.large) come = Math.min(come, from + ms / way.calmly);
+      // Not a third at once: while two have only just opened, one that isn't half open yet takes its time (but not as a dot).
+      const queue = way.queue[this.rules.tall ? 1 : 0];
+      const dot = (run.height * eased(from)) / (2 * run.depth * halfY) < A_DOT;
+      if (queue && come > from && !dot && from < HALF_OPEN && this.time - this.opened[1] < queue)
+        come = from + (come - from) * SLOWER;
       run.come = come;
       if (come <= 0.004 && (still || run.recedes)) {
         run.here = false;
@@ -830,8 +752,9 @@ export class Composer {
       }
     }
     const come = run.come ?? 0;
-    if (way.opens) return { strength: come > 0 ? run.room : 0, size: eased(come) };
-    return { strength: come ** way.fainter * run.room, size: 1 };
+    if (come >= HALF_OPEN && !run.opened) this.opened = [this.time, this.opened[0]];
+    run.opened = come >= HALF_OPEN;
+    return { strength: come > 0 ? run.room : 0, size: eased(come) };
   }
 
   /**
@@ -846,7 +769,7 @@ export class Composer {
     for (const run of this.runs) {
       if (!run.drift) continue;
       run.drift.ms += passed;
-      const done = eased(run.drift.ms / PARTS_MS);
+      const done = eased(run.drift.ms / (this.way.drifts ?? PARTS_MS));
       run.x += run.drift.x * (done - run.drift.done);
       run.y += run.drift.y * (done - run.drift.done);
       run.drift.done = done;
@@ -938,7 +861,7 @@ export class Composer {
   /** Beside another that goes the same way, and nearly as deep: they'd come in as one (come.ts, between). */
   private together(run: Run, eye: Eye) {
     const away = this.away(run, eye);
-    const between = this.way?.between[this.rules.tall ? 1 : 0] ?? 0;
+    const between = this.way.between[this.rules.tall ? 1 : 0] ?? 0;
     return this.near.some((other) => {
       const apart = other.depth - run.depth;
       if (other === this.splash || Math.abs(apart) >= between || this.away(other, eye) !== away || this.aside(other))
@@ -1857,7 +1780,7 @@ export class Composer {
         const leaves = -this.arrives(run, way.scroll > 0 ? -1 : 1, eye);
         if (exits.some((a) => Math.abs(a - leaves) < (group ? this.turns.apart / 2 : apart))) continue;
       }
-      if (this.inSplashWay(run, eye) || (this.way && scrolls && !stay && this.together(run, eye))) continue;
+      if (this.inSplashWay(run, eye) || (scrolls && !stay && this.together(run, eye))) continue;
       let cost = this.judge(run, way, samples, eye, scrolls);
       // Seen on the pan it stays: better if it doesn't come back in together with another as the gallery scrolls on.
       if (spare && cost < least) cost += 1.5 * this.crowds(run, eye);
@@ -1913,7 +1836,7 @@ export class Composer {
       const same = this.away(other, eye) === away;
       // Going the same way they keep their distance in depth; else they pass each other.
       const from = this.nearest(run) * 0.92;
-      const till = this.way?.apart || LOST + 12;
+      const till = this.way.apart || LOST + 12;
       for (let depth = from; depth < till; depth += 7) {
         const deep = same ? other.depth + depth - run.depth : other.depth + run.depth - depth;
         if (deep < this.nearest(other) * 0.92 || deep > till) continue;
@@ -2119,9 +2042,6 @@ export class Composer {
     if (!stays) return 0;
     // One that never reaches the screen's edge dissolves where it stands, or comes up there: the larger, the odder.
     const upThere = this.enters(run, eye) <= this.nearest(run) * 1.02;
-    // Never first seen large (come.ts, b): a large one comes from the distance, or slides in over the edge.
-    if (upThere && this.way?.first && run.size === "large" && "scroll" in way && this.away(run, eye) === way.scroll > 0)
-      return Number.POSITIVE_INFINITY;
     if (upThere) cost += run.size === "large" ? 2.5 : run.size === "medium" ? 1 : 0;
     if (bigFor) {
       // Large ones take turns left, centre and right (top, middle and bottom on a phone).
@@ -2268,7 +2188,7 @@ export class Composer {
     const view = this.sample(way, 0, there, true);
     if (view.moving >= this.rules.most || this.bringing(there) >= AT_ONCE) return false;
     const [one, other] = this.halves(view, there);
-    const lacks = (this.way?.lands ?? LANDS_ON) - one - other;
+    const lacks = (this.way.lands ?? LANDS_ON) - one - other;
     const empty = one < BARE || other < BARE;
     if (lacks <= 0 && !empty && view.middle) return false;
     const side = one < other ? -1 : 1;

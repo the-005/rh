@@ -11,8 +11,6 @@ export const REST_LEAVE_MS = 90;
 export const FADE_MS = 79;
 /** …and over this as they come from the camera's side, which at full speed they'd cross in a tenth of a second. */
 export const FADE_IN_NEAR_MS = 130;
-/** A picture that arrives after its image is already in view fades in over this long, not in a blink. */
-export const FADE_IN_LATE_MS = 500;
 /** The splash's image (SplashPlane) shows from this deep, thins out from here, and is gone at the far end, for good. */
 export const SPLASH_NEAR = 80;
 export const SPLASH_FADES = 340;
